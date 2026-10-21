@@ -1232,9 +1232,9 @@ describe.concurrent("bun lint", () => {
       return [...raw.matchAll(/\ba\.cjs:(\d+:\d+):/g)].map(it => it[1]);
     };
 
-    // ESLint ends the code path of the program after every listener of `Program:exit`, where `no-unused-vars` reports, and that of a
-    // function where it leaves the function.
-    test("what it reports at one place with no-unused-vars", async () => {
+    // ESLint ends the program's code path after every `Program:exit` listener, where `no-unused-vars` reports, and a
+    // function's code path when it leaves the function.
+    test("what it reports at one position with no-unused-vars", async () => {
       const files = {
         "eslint.config.js": config({ "no-useless-assignment": "error", "no-unused-vars": "error" }),
         "a.cjs": "let m = 0;\nm = m + 1;\nfunction f() {\n  let n = 0;\n  n = n + 1;\n}\nf();\n",

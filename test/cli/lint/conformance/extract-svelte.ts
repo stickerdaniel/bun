@@ -1,22 +1,23 @@
-// Records the tests of the rules of eslint-plugin-svelte into `<out>/svelte/<rule>.json`, in the format of README.md, with
-// what the published plugin reports under real ESLint.
+// Records eslint-plugin-svelte's rule tests into `<out>/svelte/<rule>.json`, in README.md's format, with what the
+// published plugin reports under real ESLint.
 //
-//   node extract-svelte.ts --tests <eslint-plugin-svelte at the tag of the package>/packages/eslint-plugin-svelte
+//   node extract-svelte.ts --tests <eslint-plugin-svelte at the package's tag>/packages/eslint-plugin-svelte
 //        --packages <node_modules with eslint, eslint-plugin-svelte, svelte-eslint-parser, svelte, @typescript-eslint/parser,
 //        typescript, globals, semver and yaml> --out <directory> <rule>..
 //   ESLINT_PLUGIN_SVELTE_DIR=<the checkout> bun sync.ts --svelte <directory>
 //
-// The test files are loaded with their `RuleTester` replaced by one that records, and with the plugin's sources replaced by
-// what is published. Each case is linted from `tests/` of the plugin, as upstream lints it: as `filename`, with the
-// `svelte.config.js` and the `package.json` above it. A case is a component, linted as `bun lint` lints one with
-// svelte-eslint-parser. Its `filename` is relative to the plugin, its `languageOptions.parser` is `"svelte-eslint-parser"`,
-// and `globals` are written out. `parserOptions.project` is left out: the cases are linted without types. Besides `messages`
-// a case has `suppressed`, the messages that comments suppress, and `output` is the code after all passes of `--fix`, or
-// `null`. Each message has its `severity`. A rule comes into the bundle when the rule here passes all of its cases.
+// The test files are loaded with their `RuleTester` replaced by a recording one, and with the plugin's sources replaced
+// by the published ones. Each case is linted from the plugin's `tests/`, the way upstream lints it: as `filename`, with
+// the `svelte.config.js` and `package.json` above it. A case is a component, linted the way `bun lint` lints one with
+// svelte-eslint-parser. Its `filename` is relative to the plugin, its `languageOptions.parser` is
+// `"svelte-eslint-parser"`, and `globals` are written out. `parserOptions.project` is left out, so the cases are linted
+// without types. Besides `messages`, a case has `suppressed`, the messages that comments suppress, and `output` is the
+// code after all `--fix` passes, or `null`. Each message has its `severity`. A rule goes into the bundle when the
+// native rule passes all its cases.
 //
-// `<out>/svelte-project/` is the plugin's directory as the rules see it: a `package.json` of `eslint-plugin-svelte`, which
-// SvelteKit's rules take for SvelteKit 2, each case as a file, and the `svelte.config.js` files next to them. The cases are
-// linted as files of it, where the runner has projects.
+// `<out>/svelte-project/` is the plugin's directory as the rules see it: an `eslint-plugin-svelte` `package.json`,
+// which SvelteKit's rules treat as SvelteKit 2, each case as a file, and the `svelte.config.js` files next to them. The
+// cases are linted as its files, where the runner has projects.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
@@ -86,7 +87,7 @@ registerHooks({
       const base = fileURLToPath(new URL(specifier, context.parentURL)).replace(/\.js$/, "");
       if (existsSync(`${base}.ts`)) return { url: pathToFileURL(`${base}.ts`).href, shortCircuit: true };
     }
-    // The packages that the tests import, also by `require` of a `createRequire`, are those in `packages`.
+    // The packages the tests import, including through a `createRequire`'s `require`, are the ones in `packages`.
     if (!/^[./]|^node:|^data:|^file:/.test(specifier) && !context.parentURL?.startsWith(pathToFileURL(packages).href)) {
       if (context.conditions?.includes("require")) {
         return { url: pathToFileURL(requireFromPackages.resolve(specifier)).href, shortCircuit: true };
@@ -97,7 +98,7 @@ registerHooks({
   },
 });
 
-/** The value of the configuration as JSON: a parser by its name. */
+/** The config value as JSON, with a parser by name. */
 function written(value: any): any {
   if (Array.isArray(value)) return value.map(written);
   if (!value || typeof value !== "object") return value;
@@ -105,7 +106,7 @@ function written(value: any): any {
   return Object.fromEntries(Object.entries(value).map(([key, it]) => [key, written(it)]));
 }
 
-/** `code` with only `fix` applied: ESLint's ranges are in UTF-16 code units, without a byte order mark. */
+/** `code` with only `fix` applied. ESLint's ranges are in UTF-16 code units, without a byte order mark. */
 function applied(code: string, fix: { range: [number, number]; text: string }) {
   const bom = code.startsWith("﻿") ? "﻿" : "";
   const rest = code.slice(bom.length);
@@ -133,8 +134,8 @@ function message(it: any, ruleId: string, code: string) {
   };
 }
 
-// The rules that compile the component with the `svelte/compiler` that the project has, whose warnings the cases were recorded
-// with: `--svelte-plugin=<module of eslint-plugin-svelte>` runs them with that of the plugin.
+// The rules that compile the component with the project's `svelte/compiler`, whose warnings the cases were recorded
+// with. `--svelte-plugin=<eslint-plugin-svelte module>` runs them with the plugin's compiler.
 const COMPILES = new Set(["no-unused-svelte-ignore", "valid-compile"]);
 
 const root = join(tests, "../..");
@@ -144,7 +145,7 @@ writeFileSync(
   join(out, "svelte-project/package.json"),
   JSON.stringify({ name: "eslint-plugin-svelte", private: true }, null, 2) + "\n",
 );
-// `svelteConfig` names the directories of SvelteKit's routes relative to the plugin, where upstream runs its tests.
+// `svelteConfig` names SvelteKit's route directories relative to the plugin, where upstream runs its tests.
 process.chdir(tests);
 let disagreements = 0;
 for (const rule of rules) {
@@ -178,7 +179,7 @@ for (const rule of rules) {
           suppressed = linter.getSuppressedMessages();
           fixed = new Linter({ configType: "flat", cwd: tests }).verifyAndFix(code, [config], { filename });
         } catch (error) {
-          // A rule of the plugin that ESLint cannot run: it uses an API of `SourceCode` that ESLint 10 has removed.
+          // A plugin rule ESLint can't run: it uses a `SourceCode` API that ESLint 10 removed.
           thrown = `ESLint throws: ${(error as Error).message.split("\n")[0]}`;
         }
         const inProject = relative(tests, filename);
@@ -208,7 +209,7 @@ for (const rule of rules) {
           suppressed: suppressed.map((it: any) => message(it, ruleId, code)),
           output: fixed.fixed ? fixed.output : null,
         };
-        // The output of upstream's cases is that of all passes, as here.
+        // Upstream's cases have the output of all passes, as here.
         const upstream = { ...item, output: item.output ?? null };
         const pass = { messages: recorded.messages, output: recorded.output };
         for (const problem of thrown

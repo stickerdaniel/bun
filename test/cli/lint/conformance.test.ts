@@ -41,8 +41,8 @@ beforeAll(async () => {
 
 afterAll(() => dir?.[Symbol.dispose]());
 
-// A case of a component whose message a comment suppresses, as `extract-svelte.ts` records it, and the same with one field of
-// that message changed: the case fails.
+// A component case whose message a comment suppresses, as `extract-svelte.ts` records it, and the same case with one
+// field of that message changed, which fails.
 const suppressed = {
   severity: 2,
   messageId: "unexpected",

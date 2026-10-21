@@ -129,7 +129,7 @@ if (first === "--extract" && rest.length === 2) {
   collect(directory, "svelte", found, () => false);
   if (existsSync(join(directory, "svelte-project"))) collect(directory, "svelte-project", found, () => false);
   clean(found, [directory, checkout]);
-  // A rule's fixture replaces what the bundle has of it, and the others stay.
+  // A rule's fixture replaces the bundle's entry for it, and the others stay.
   const files = kept(path => !found.has(path));
   for (const [path, bytes] of found) files.set(path, bytes);
   writeBundle(bundle, files);
@@ -137,7 +137,7 @@ if (first === "--extract" && rest.length === 2) {
   writeFileSync(join(here, "licenses", "eslint-plugin-svelte.txt"), readFileSync(join(checkout, "LICENSE")));
   version["eslint-plugin-svelte"] = {
     version: JSON.parse(readFileSync(join(checkout, "packages/eslint-plugin-svelte/package.json"), "utf8")).version,
-    // A checkout from an archive of the tag has no `.git`: `ESLINT_PLUGIN_SVELTE_COMMIT` names its commit.
+    // A checkout from a tag archive has no `.git`, so `ESLINT_PLUGIN_SVELTE_COMMIT` names its commit.
     commit: existsSync(join(checkout, ".git"))
       ? (await $`git rev-parse HEAD`.cwd(checkout).text()).trim()
       : directoryOf("ESLINT_PLUGIN_SVELTE_COMMIT"),
