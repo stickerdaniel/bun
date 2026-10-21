@@ -10365,6 +10365,65 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
+  // A processor of a plugin that is not eslint-plugin-svelte gets every component, also one on which ESLint runs no rule:
+  // `local/plain` runs in the host, `sv/no-at-html-tags` here. Where `local/plain` asks for services that the host does not have,
+  // ESLint runs it on what the processor found, which the processor gets once all the same, and once more for each time that a
+  // fix has the component linted again. What is expected is what ESLint 10.11.0 does with the same rules and processor.
+  test.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "a processor of another plugin gets a component without a rule that only ESLint runs (asks for services: %p, --fix: %p)",
+    async (asks, fix) => {
+      const files = {
+        ...svelteParser,
+        ...sveltePorts(),
+        ...eslintTen(true),
+        "eslint.config.mjs": `
+          import { appendFileSync } from "node:fs";
+          import parser from "svelte-eslint-parser";
+          import sv from "eslint-plugin-svelte";
+          const note = it => appendFileSync("events.txt", it + "\\n");
+          const plain = { meta: { fixable: "code" }, create(context) {
+            ${asks ? "context.sourceCode.parserServices.getStyleContext();" : ""}
+            return { Program(node) {
+              const at = context.sourceCode.text.indexOf("before");
+              context.report({ node, message: "Plain.", ...(at < 0 ? {} : { fix: f => f.replaceTextRange([at, at + 6], "after") }) });
+            } };
+          } };
+          const processor = {
+            supportsAutofix: true,
+            preprocess: text => (note("preprocess"), [text]),
+            postprocess: ([messages]) => (note("postprocess"), messages.map(it => ({ ...it, message: "processed: " + it.message }))),
+          };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser },
+            plugins: { svelte: { processors: { svelte: processor } }, sv, local: { rules: { plain } } },
+            processor: "svelte/svelte", rules: { "local/plain": "error", "sv/no-at-html-tags": "error" } }];`,
+        "a.svelte": "<p>before</p>{@html x}\n",
+        "events.txt": "",
+      };
+      const result = await lint(
+        files,
+        ["-f", "json", ...(fix ? ["--fix"] : []), "a.svelte"],
+        ["events.txt", "a.svelte"],
+      );
+      expect(summary(result.raw)).toBe(
+        [
+          `a.svelte: 1:1 local/plain processed: Plain.${fix ? "" : ' [fix 3,9 "after"]'}`,
+          `a.svelte: 1:${fix ? 13 : 14} sv/no-at-html-tags processed: \`{@html}\` can lead to XSS attack.`,
+        ].join("\n"),
+      );
+      expect(result.files["events.txt"]).toBe(
+        fix ? "preprocess\npostprocess\npreprocess\npostprocess\n" : "preprocess\npostprocess\n",
+      );
+      expect(result.files["a.svelte"]).toBe(fix ? "<p>after</p>{@html x}\n" : "<p>before</p>{@html x}\n");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
   // ESLint makes every rule of a component before it calls a listener. `svelte/resid` only ESLint runs, so it runs `local/hosted`
   // too: in either order no listener runs before both are made. What is expected is what ESLint 10.11.0 does with the same rules.
   test.each([

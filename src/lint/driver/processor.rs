@@ -276,9 +276,9 @@ impl Context<'_, '_> {
     /// Lints `text` as the component at `path`, as ESLint does with svelte-eslint-parser: the rules here on the program that it
     /// is lowered to, and `residual` in ESLint's own `Linter`, merged before the comments of the file are applied. The
     /// processor of eslint-plugin-svelte runs here ([`crate::svelte::processes_here`]); another `processor` is given all of
-    /// that. Where the component is not read here as Svelte reads it, ESLint lints it with all its rules, through the
-    /// processor that is configured. `again`: see [`LintOptions::again`]. Where a rule in the host [needs
-    /// services](crate::svelte::NeedsServices) on the component, it is linted again, and ESLint runs all of them.
+    /// that, once for each text. Where the component is not read here as Svelte reads it, ESLint lints it with all its rules,
+    /// through the processor that is configured. `again`: see [`LintOptions::again`]. Where a rule in the host [needs
+    /// services](crate::svelte::NeedsServices) on what is linted, ESLint lints that again with all of them.
     ///
     /// [`LintOptions::again`]: bun_lint::linter::LintOptions::again
     pub(crate) fn verify_component_with(
@@ -290,69 +290,60 @@ impl Context<'_, '_> {
         residual: Option<&Residual>,
         again: Option<Again<'_>>,
     ) -> LintResult {
-        // `is_residual`: only its rules run. Else all.
-        let lint_with = |fixes: Fixes, is_residual: bool| {
-            move |text: &[u8]| {
-                let only = residual.filter(|_| is_residual);
-                let it = Text {
-                    path,
-                    physical_path_len: path.len(),
-                    text,
-                    fixes,
-                    only,
-                };
-                self.verify_with_eslint(loaded, it, config).0
-            }
+        // `only`: the rules that run. `None`: all.
+        let lint_with = |fixes: Fixes, only: Option<&Residual>, text: &[u8]| {
+            let it = Text {
+                path,
+                physical_path_len: path.len(),
+                text,
+                fixes,
+                only,
+            };
+            self.verify_with_eslint(loaded, it, config).0
         };
         let processor = config.processor_location.as_deref();
         let processes_here = crate::svelte::processes_here(config);
         let hand_off = |text: &[u8]| match processor.filter(|_| processes_here) {
             Some(processor) => {
                 self.verify_in_processor(processor, path, text, config, &|fixes, text| {
-                    lint_with(fixes, false)(text)
+                    lint_with(fixes, None, text)
                 })
             }
-            None => lint_with(Fixes::IfRead, false)(text),
+            None => lint_with(Fixes::IfRead, None, text),
         };
         let hand_off =
             (loaded.for_eslint.as_ref()).map(|_| &hand_off as &dyn Fn(&[u8]) -> LintResult);
-        let mut result = match (residual, processor.filter(|_| !processes_here)) {
+        // Lints `text`, the component or what the processor finds of it. A rule in the host that needs services asks before
+        // ESLint has run anything on `text`, which is then linted again, with all of them in ESLint.
+        let verify = |fixes: Fixes, text: &[u8], hand_off: Option<&dyn Fn(&[u8]) -> LintResult>| {
+            let with = |residual: Option<&Residual>| {
+                let lint = |text: &[u8]| lint_with(fixes, residual, text);
+                let residual = residual.map(|it| (it, &lint as &dyn Fn(&[u8]) -> LintResult));
+                self.verify_component(path, text, config, again, residual, hand_off)
+            };
+            with(residual).unwrap_or_else(|NeedsServices| {
+                let residual = Residual::with_hosted(residual, config);
+                // Beside a residual no rule runs in the host, so none asks for services there.
+                with(Some(&residual)).unwrap_or_default()
+            })
+        };
+        let other = processor.filter(|_| !processes_here);
+        let mut result = match other {
             // A fix can make of it a component that is not read here as there: ESLint lints that, as it lints the file.
             _ if !crate::svelte::is_reproduced(text) => match hand_off {
                 Some(hand_off) => hand_off(text),
                 None => needs_eslint(),
             },
-            (None, _) => match self.verify_component(path, text, config, again, None, hand_off) {
-                Ok(linted) => linted,
-                // ESLint has run nothing on the component, and no processor has seen it: ESLint runs the rules of the host
-                // now, under the processor that is configured.
-                Err(NeedsServices) => {
-                    let residual = Residual::with_hosted(None, config);
-                    return self.verify_component_with(
-                        loaded,
-                        path,
-                        text,
-                        config,
-                        Some(&residual),
-                        again,
-                    );
-                }
-            },
-            // Beside a residual no rule runs in the host, so none asks for services there.
-            (Some(residual), None) => {
-                let lint = lint_with(Fixes::IfRead, true);
-                let residual = Some((residual, &lint as &dyn Fn(&[u8]) -> LintResult));
-                (self.verify_component(path, text, config, again, residual, hand_off))
-                    .unwrap_or_default()
-            }
-            (Some(residual), Some(processor)) => {
+            // When it is linted again for the rules about modules, what the processor made of it the first time is taken over.
+            Some(processor) if again.is_none() => {
                 self.verify_in_processor(processor, path, text, config, &|fixes, text| {
-                    let (lint, hand_off) = (lint_with(fixes, true), lint_with(fixes, false));
-                    let residual = Some((residual, &lint as &dyn Fn(&[u8]) -> LintResult));
-                    (self.verify_component(path, text, config, again, residual, Some(&hand_off)))
-                        .unwrap_or_default()
+                    let all = |text: &[u8]| lint_with(fixes, None, text);
+                    let hand_off =
+                        (loaded.for_eslint.as_ref()).map(|_| &all as &dyn Fn(&[u8]) -> LintResult);
+                    verify(fixes, text, hand_off)
                 })
             }
+            _ => verify(Fixes::IfRead, text, hand_off),
         };
         // ESLint and a processor have them whoever reads them.
         if !self.lint_options().wants_fixes {
