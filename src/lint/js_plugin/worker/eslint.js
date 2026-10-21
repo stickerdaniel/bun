@@ -292,30 +292,43 @@ function createTraced(rule, context) {
     throw asThrownInCreate(error);
   }
   if (listeners === null || typeof listeners !== "object") return listeners;
-  // Each is read when ESLint reads it, after `create`: what a getter throws then does not say that the rule failed to load.
-  const wrapped = {};
-  for (const key of Object.keys(listeners)) {
-    const onCodePath = CODE_PATH_EVENTS.get(key);
-    const ofCodePath = onCodePath !== undefined;
-    const when = onCodePath ?? (key.endsWith(":exit") ? LEAVING : ENTERING);
-    const selector = ofCodePath ? null : key;
-    const get = () => {
-      const listener = listeners[key];
-      if (typeof listener !== "function") return listener;
-      return function (...args) {
-        const before = listening;
-        hasListened = true;
-        listening = { when, node: ofCodePath ? args.at(-1) : args[0], selector, ofCodePath };
-        try {
-          return listener.apply(this, args);
-        } finally {
-          listening = before;
-        }
-      };
-    };
-    Object.defineProperty(wrapped, key, { get, enumerable: true });
-  }
-  return wrapped;
+  return tracedListeners(listeners);
+}
+
+// `listeners` as ESLint reads them, whose listeners say when they run. ESLint enumerates and reads them after `create`, and each
+// key and listener is asked of `listeners` only then: what throws then does not say that the rule failed to load. The target is
+// empty, so that what `listeners` says of its properties, frozen or not, holds for the proxy.
+function tracedListeners(listeners) {
+  return new Proxy(
+    {},
+    {
+      ownKeys: () => Reflect.ownKeys(listeners),
+      getOwnPropertyDescriptor(_, key) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(listeners, key);
+        return descriptor && { ...descriptor, configurable: true };
+      },
+      has: (_, key) => Reflect.has(listeners, key),
+      get: (_, key) => tracedListener(key, Reflect.get(listeners, key)),
+    },
+  );
+}
+
+function tracedListener(key, listener) {
+  if (typeof listener !== "function" || typeof key !== "string") return listener;
+  const onCodePath = CODE_PATH_EVENTS.get(key);
+  const ofCodePath = onCodePath !== undefined;
+  const when = onCodePath ?? (key.endsWith(":exit") ? LEAVING : ENTERING);
+  const selector = ofCodePath ? null : key;
+  return function (...args) {
+    const before = listening;
+    hasListened = true;
+    listening = { when, node: ofCodePath ? args.at(-1) : args[0], selector, ofCodePath };
+    try {
+      return listener.apply(this, args);
+    } finally {
+      listening = before;
+    }
+  };
 }
 
 // What `create` has thrown, for ESLint's `createRuleListeners`, which sets its `message`. Where it is no object, that throws itself

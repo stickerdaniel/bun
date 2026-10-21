@@ -6789,6 +6789,28 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
+  // `svelte/keys`, which only ESLint runs, returns listeners whose keys cannot be read. ESLint reads them once it has made the rule,
+  // so what that throws does not say that the rule failed to load. What is expected is what ESLint 10.11.0 says.
+  test(
+    "a rule that only ESLint runs whose listeners throw as ESLint reads their keys fails as in ESLint",
+    async () => {
+      const files = {
+        ...svelteRules("<p></p>\n", {}),
+        ...sveltePorts(`keys: { create: () => new Proxy({}, { ownKeys() { throw new Error("keys failure"); } }) },`),
+        ...eslintTen(true),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { svelte },
+            rules: { "svelte/keys": "error" } }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toBe("error: keys failure\nOccurred while linting <dir>/a.svelte");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
   // `local/boom` runs here, in the host, and throws as it is made.
   test.each([
     [["local/boom", "svelte/no-inspect"], "local/boom", "Local failure"],
