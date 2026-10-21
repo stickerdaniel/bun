@@ -79,9 +79,10 @@ function summary(json: string) {
 // Each thread that needs JavaScript starts a VM, which takes seconds in a debug build.
 const timeout = isDebug || isASAN ? 120_000 : 10_000;
 
-// Components whose residual is typed go to several engines, the lanes: as many as fit into half of BUN_LINT_MEMORY when each takes
-// 12 GB (`TYPED_LANE` in src/runtime/cli/lint_js.rs) beside the 2 GiB of each other engine, 8 GiB at most here, and no more than
-// one for 16 components. This leaves `count` lanes. With 0 not even one fits, and the first engine lints them.
+// Components whose residual is typed go to several engines, the lanes: as many as fit into half of BUN_LINT_MEMORY when
+// each takes 12 GB (`TYPED_LANE` in src/runtime/cli/lint_js.rs) next to 2 GiB for each other engine, at most 8 GiB
+// here, and at most one per 16 components. This leaves `count` lanes. With 0 not even one fits, and the first engine
+// lints them.
 const lanes = (count: number) => ({ BUN_LINT_MEMORY: String(count ? 2 * (count * 12e9 + 11.4e9) : 2 ** 31) });
 
 // Debug builds are 10 to 100 times slower, so the big inputs are smaller there.
@@ -476,11 +477,11 @@ describe.concurrent("bun lint with languages", () => {
     timeout,
   );
 
-  // A language reads its own options: there `parser` need not be a JavaScript parser.
+  // A language reads its own options, so there `parser` doesn't have to be a JavaScript parser.
   test(
-    "so is a file in a language whose option `parser` is a name",
+    "so is a file in a language whose `parser` option is a name",
     async () => {
-      // That `Linter` takes the configuration from a config array.
+      // That `Linter` gets the config from a config array.
       const linter = eslintPackage["node_modules/eslint/index.js"]
         .replace("verify(text, [config], ", "verify(text, configs, ")
         .replace("const [prefix, name]", "const config = configs.getConfig(filename);\n        const [prefix, name]");
@@ -2970,8 +2971,8 @@ describe.concurrent("bun lint with an .oxlintrc.json", () => {
   });
 });
 
-// svelte-eslint-parser as the configuration knows it: by its name. Linted natively, nothing calls it. The package `eslint`, which
-// lints what is not linted natively, would.
+// svelte-eslint-parser as the config knows it: by name. When the component is linted natively, nothing calls it. The
+// `eslint` package, which lints what isn't linted natively, would.
 const svelteParser = {
   ...eslintPackage,
   "node_modules/svelte-eslint-parser/package.json": JSON.stringify({
@@ -2983,7 +2984,7 @@ const svelteParser = {
     module.exports = { meta: { name: "svelte-eslint-parser", version: "1.9.0" }, parseForESLint() { throw new Error("parsed in JavaScript"); } };`,
 };
 
-// A namespace that ESLint takes for that of @typescript-eslint/parser.
+// A namespace that ESLint treats as @typescript-eslint/parser's.
 const typescriptParser = {
   "node_modules/@typescript-eslint/parser/package.json": JSON.stringify({
     name: "@typescript-eslint/parser",
@@ -3004,8 +3005,8 @@ function component(text: string, rules: Record<string, unknown>) {
   };
 }
 
-// eslint-plugin-svelte with `rules`, the source of an object of rules. Its rules that are not here only ESLint runs on a
-// component, on what svelte-eslint-parser reads, under any name that a configuration gives the plugin.
+// eslint-plugin-svelte with `rules`, the source of a rules object. ESLint runs its rules that have no native port on a
+// component, on what svelte-eslint-parser reads, under any name a config gives the plugin.
 function sveltePackage(rules: string) {
   return {
     "node_modules/eslint-plugin-svelte/package.json": JSON.stringify({
@@ -3018,8 +3019,9 @@ function sveltePackage(rules: string) {
   };
 }
 
-// The rule `local/shout`, which only ESLint runs: a rule of eslint-plugin-svelte that is not here, on what svelte-eslint-parser
-// reads, here the lines that the fake `eslint` lints. It reports each line that says LOUD, and fixes it.
+// The rule `local/shout`, which only ESLint runs: an eslint-plugin-svelte rule without a native port, on what
+// svelte-eslint-parser reads, here the lines the fake `eslint` lints. It reports each line that says LOUD, and fixes
+// it.
 const shout = `{
   create: ({ report }) => ({
     Line({ lines }) {
@@ -3064,7 +3066,7 @@ const shouted = `<script>
 <p>{a}{b}{d}{f}{g}</p>
 `;
 
-// `line:column` and the range that each suggestion removes or replaces.
+// `line:column` and the range each suggestion removes or replaces.
 function suggested(json: string) {
   return JSON.parse(json).flatMap(({ messages }) =>
     messages.flatMap(it => (it.suggestions ?? []).map(s => `${it.line}:${it.column} ${s.fix.range}`)),
@@ -3074,7 +3076,7 @@ function suggested(json: string) {
 // What ESLint 10 with svelte-eslint-parser 1.9 reports on each, and where it suggests changes.
 describe.concurrent("bun lint with svelte-eslint-parser", () => {
   test(
-    "lints a component here, and says so",
+    "lints a component natively, and says so",
     async () => {
       const text = "<script>\n  let a = 1;\n</script>\n<p>{a} {b}</p>\n";
       const result = await lint(component(text, { "no-undef": "error" }), ["-f", "json"], []);
@@ -3085,7 +3087,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "--print-config prints a parser among the options of another one as it is",
+    "--print-config prints a parser nested in another parser's options as is",
     async () => {
       const files = {
         ...svelteParser,
@@ -3140,9 +3142,10 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // typescript-estree 8.71 throws a `TSError`, which has where it is in getters. ESLint 10.11 reads the stack of a parser's error
-  // before them, as this `Linter` does. The positions are what ESLint on Node reports with the real packages. A component reaches
-  // the parser of ESLint where svelte-eslint-parser calls a function to know whether it is in runes mode.
+  // typescript-estree 8.71 throws a `TSError`, which exposes its position through getters. ESLint 10.11 reads a parser
+  // error's stack before them, as this `Linter` does. The positions are what ESLint on Node reports with the real
+  // packages. A component reaches ESLint's parser where svelte-eslint-parser calls a function to decide whether it's in
+  // runes mode.
   test.each([
     [
       "the whole configuration file",
@@ -3224,7 +3227,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
             throw new TSError("Expression expected.", "", { start, end: start });
           }
           module.exports = { meta: { name: "typescript-eslint/parser", version: "8.71.1" }, parseForESLint };`,
-        // A parser that hands the text to typescript-eslint's, as typescript-eslint-parser-for-extra-files does.
+        // A parser that passes the text to typescript-eslint's, as typescript-eslint-parser-for-extra-files does.
         "for-extra-files.cjs": `
           const ts = require("@typescript-eslint/parser");
           const parseForESLint = (text, options) => ts.parseForESLint(text, options);
@@ -3244,7 +3247,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "fixes a script where it is written",
+    "fixes a script in place",
     async () => {
       const text = "<p>{a}</p>\n<script>\n  let a = 1;\n</script>\n";
       const result = await lint(component(text, { "prefer-const": "error" }), ["--fix"], ["a.svelte"]);
@@ -3255,7 +3258,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "elements and blocks can be nested 2000 deep, whatever is in the innermost",
+    "allows elements and blocks nested 2000 deep, whatever the innermost contains",
     async () => {
       const nested = (depth: number) => repeated("<div>", depth) + "{missing}" + repeated("</div>", depth);
       const files = { ...component("", { "no-undef": "error" }), "a.svelte": nested(2000), "b.svelte": nested(2001) };
@@ -3385,7 +3388,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "a rule that only ESLint runs reports with those here, and the comments of the file apply to all of them",
+    "a rule that only ESLint runs reports alongside the native rules, and the file's comments apply to all of them",
     async () => {
       const rules = { "no-undef": ["error"], "local/shout": ["error"] };
       const result = await lint(shouting(shouted, rules), ["-f", "json"], []);
@@ -3404,7 +3407,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "fixes what the rules here and those that only ESLint runs report",
+    "fixes what the native rules and the rules that only ESLint runs report",
     async () => {
       const rules = { "no-undef": ["error"], "prefer-const": ["error"], "local/shout": ["error"] };
       const result = await lint(shouting(shouted, rules), ["--fix"], ["a.svelte"]);
@@ -3419,7 +3422,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // `local/shout` is off. A comment of the file turns it on, and the fake `eslint` follows such comments, as ESLint does.
+  // `local/shout` is off. A comment in the file turns it on, and the fake `eslint` follows such comments, as ESLint
+  // does.
   test.each([
     ["a component", "a.svelte", "<script>\n  /* eslint X */\n  let a = 'LOUD';\n</script>\n<p>{a}{b}</p>\n", "5:8"],
     ["a module of Svelte", "a.svelte.js", "/* eslint X */\nlet a = 'LOUD';\nexport const c = a + b;\n", "3:22"],
@@ -3474,8 +3478,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // `local/options` is off with options, and reports them. A comment that only gives a severity turns it on with them, as
-  // ESLint does. The fake `eslint` merges such comments as ESLint does.
+  // `local/options` is off with options, and reports them. A comment that only sets a severity turns it on with them,
+  // as ESLint does. The fake `eslint` merges such comments as ESLint does.
   test.each([
     ["a configuration made of what it says", ""],
     ["the whole configuration file", "settings: { made: () => 1 },"],
@@ -3534,7 +3538,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "the runes are globals of a module of Svelte that svelte-eslint-parser reads",
+    "runes are globals in a Svelte module that svelte-eslint-parser reads",
     async () => {
       const files = {
         ...svelteParser,
@@ -3552,7 +3556,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "lints a component from the standard input",
+    "lints a component from standard input",
     async () => {
       const files = component("", { "no-undef": "error" });
       const args = ["-f", "json", "--stdin", "--stdin-filename", "x.svelte"];
@@ -3564,7 +3568,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "a rule that only ESLint runs is given what svelte-eslint-parser has of a module of Svelte",
+    "a rule that only ESLint runs gets what svelte-eslint-parser provides for a Svelte module",
     async () => {
       const files = {
         ...svelteParser,
@@ -3605,14 +3609,14 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test(
-    "a rule of eslint-plugin-svelte that reads types runs where there are types",
+    "an eslint-plugin-svelte rule that reads types runs where types are available",
     async () => {
       const rule = "@typescript-eslint/no-unnecessary-condition";
       const says = `({ report, sourceCode }) => ({ Line: () => report({ line: 1, message: sourceCode.parserServices.program ? "with a program" : "without a program" }) })`;
       const files = {
         ...shouting("<script>let a = 1;</script>{a}", {}),
         ...sveltePackage(`{ "${rule}": { create: ${says} } }`),
-        // It makes a program where it is asked to, as typescript-eslint's parser does.
+        // It creates a program when asked to, as typescript-eslint's parser does.
         "node_modules/svelte-eslint-parser/index.js": `
           module.exports = {
             meta: { name: "svelte-eslint-parser", version: "1.9.0" },
@@ -3635,8 +3639,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // The package eslint-plugin-svelte under another prefix, and a parser that makes a program where it is asked to, as
-  // typescript-eslint's does. Each rule says whether it was given one.
+  // The eslint-plugin-svelte package under another prefix, and a parser that creates a program when asked to, as
+  // typescript-eslint's does. Each rule says whether it got one.
   test.each([
     ["one that reads types, under another prefix, is given them", "sv/require-event-prefix", "with a program", 1],
     ["one that reads none is not", "sv/no-inline-styles", "without a program", 0],
@@ -3710,16 +3714,17 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // Where `local/require-event-prefix` marks the engines that lint `name`, and which they were for each of `names`.
+  // Where `local/require-event-prefix` records the engines that lint `name`, and which engines those were for each of
+  // `names`.
   const markOf = (name: string) => `marks/${name.replace("/", "-")}`;
   const realmsOf = (result: { files: Record<string, string> }, names: string[]) =>
     names.map(name => result.files[markOf(name)].split("\n").filter(Boolean));
 
-  // `local/require-event-prefix`, a rule of eslint-plugin-svelte that reads types and is not here: ESLint runs it with types on
-  // `typed/*.svelte`, without on `untyped/*.svelte`, and not on `native/*.svelte`. Each time, it marks the engine in `marks/`.
-  // It reports the first `XX` and fixes it to `X`, so that each pass of `--fix` has another. In `meet-a.svelte` it waits until
-  // `meet-b.svelte` has come, and the other way round, for no longer than its option says, in milliseconds. `more`: more
-  // configuration objects.
+  // `local/require-event-prefix`, an eslint-plugin-svelte rule that reads types and has no native port: ESLint runs it
+  // with types on `typed/*.svelte`, without types on `untyped/*.svelte`, and not at all on `native/*.svelte`. Each
+  // time, it records the engine in `marks/`. It reports the first `XX` and fixes it to `X`, so each `--fix` pass has
+  // another one. In `meet-a.svelte` it waits until `meet-b.svelte` arrives, and the other way round, for no longer than
+  // its option says, in milliseconds. `more` holds more config objects.
   function typedComponents(names: string[], wait: number, more = "") {
     const files: Record<string, string> = {
       ...shouting("", {}),
@@ -3766,15 +3771,15 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     return files;
   }
 
-  // Each result with its path from the directory of the run.
+  // Each result with its path relative to the run's directory.
   const outputOf = (raw: string) =>
     JSON.parse(raw).map((it: any) => ({
       ...it,
       filePath: it.filePath.replaceAll("\\", "/").split("/").slice(-2).join("/"),
     }));
 
-  // How long the components that meet wait for each other: long enough for a slow machine, short enough that a lane that is
-  // missing shows as "Alone." before the test times out.
+  // How long the meeting components wait for each other: long enough for a slow machine, short enough that a missing
+  // lane shows as "Alone." before the test times out.
   const rendezvous = timeout / 4;
 
   test.concurrent(
@@ -3785,7 +3790,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       const reads = names.map(markOf);
       const files = (wait: number) => {
         const files = typedComponents(names, wait);
-        // The two that meet are the largest, so that the first two lanes take them first: `meet-a.svelte` first.
+        // The two meeting components are the largest, so the first two lanes take them first, `meet-a.svelte` first.
         files["typed/meet-a.svelte"] += "<!-- the largest of all -->\n";
         files["typed/meet-b.svelte"] += "<!-- the second -->\n";
         return files;
@@ -3801,7 +3806,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       ]);
       expect(new Set(realmsOf(result, names).flat()).size).toBe(2);
       expect(result.exitCode).toBe(1);
-      // With one lane, the first waits in vain, and lints them all.
+      // With one lane, the first component waits in vain, and that lane lints them all.
       const alone = await lint(files(200), ["-f", "json", "--threads", "4", "typed"], reads, lanes(0));
       expect(met(alone.raw)).toEqual([
         "meet-a.svelte: 1:1 local/require-event-prefix Alone.",
@@ -3821,7 +3826,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       const typed: string[] = [];
       for (let i = 0; i < 64; i++) typed.push(`typed/${i}.svelte`);
       const files = typedComponents([...names, ...typed], 0);
-      // A typed one that the first engine lints with the heavy files.
+      // A typed one that the first engine lints along with the heavy files.
       files["typed/large.svelte"] = files["typed/0.svelte"] + "<!--" + Buffer.alloc(300_000, "x").toString() + "-->\n";
       const reads = typed.map(markOf);
       const run = async (threads: number, count: number) => {
@@ -3853,7 +3858,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test.concurrent(
-    "--fix gives the same files on any number of lanes, and each file keeps its engine through all passes",
+    "--fix writes the same files on any number of lanes, and each file keeps its engine through all passes",
     async () => {
       const names: string[] = [];
       for (let i = 0; i < 49; i++) names.push(`typed/${i}.svelte`);
@@ -3879,9 +3884,9 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test.concurrent(
-    "components whose comments turn on a rule that may read types are linted on the lanes only",
+    "components whose comments turn on a rule that may read types are only linted on the lanes",
     async () => {
-      // `audit/audit`, of a plugin that may read types, is off, and a comment of each `inline/*.svelte` turns it on.
+      // `audit/audit`, from a plugin that may read types, is off, and a comment in each `inline/*.svelte` turns it on.
       const audit = `{
         files: ["inline/*.svelte"],
         languageOptions: { parser, parserOptions: { projectService: true } },
@@ -3889,7 +3894,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
         rules: { "audit/audit": "off" },
       },`;
       const files = typedComponents(["typed/0.svelte", "typed/1.svelte"], 0, audit);
-      // Each time the parser is asked for a program, it marks the engine.
+      // Each time the parser is asked for a program, it records the engine.
       files["node_modules/svelte-eslint-parser/index.js"] = `
         const { appendFileSync } = require("node:fs");
         const realm = Math.random();
@@ -3900,7 +3905,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
             return { ast: { lines: text.split("\\n") }, services: {} };
           },
         };`;
-      // Large enough that they would pay for more engines than one.
+      // Large enough to be worth more than one engine.
       const text = `<script>\n  /* eslint audit/audit: error */\n  let a = 1;\n</script>\n<p>{a}</p>\n<!--${Buffer.alloc(200_000, "x")}-->\n`;
       for (let i = 0; i < 30; i++) files[`inline/${i}.svelte`] = text;
       const args = ["-f", "json", "--threads", "4", "typed", "inline"];
@@ -3915,10 +3920,10 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 
   test.concurrent(
-    "typed components are linted on several engines when an earlier phase has started as many as there may be",
+    "typed components are linted on several engines when an earlier phase already started the maximum number",
     async () => {
-      // `ts/*.ts` are linted with types first. The first of them on each engine waits until three engines have one, so that
-      // all that `--threads 3` allows are started then.
+      // `ts/*.ts` are linted with types first. The first one on each engine waits until three engines have one, so all
+      // the engines `--threads 3` allows are started by then.
       const earlier = `{
         files: ["ts/*.ts"],
         plugins: {
@@ -3941,7 +3946,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       files["typed/meet-b.svelte"] += "<!-- the second -->\n";
       files["engines/.keep"] = "";
       files["tsconfig.json"] = JSON.stringify({ compilerOptions: { noLib: true, types: [] } });
-      // 24 files of 250 KB, which three engines are for.
+      // 24 files of 250 KB, enough to be worth three engines.
       for (let i = 0; i < 24; i++) files[`ts/${i}.ts`] = `foo;\n/*${Buffer.alloc(250_000, "x")}*/\n`;
       const args = ["-f", "json", "--timing", "--threads", "3", "typed", "ts"];
       const result = await lint(files, args, [], lanes(4));
@@ -3984,7 +3989,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       [],
     ],
     [
-      // svelte-eslint-parser makes every `$x` a reference of `x` that only reads, also where it assigns, and has no `$x`.
+      // svelte-eslint-parser makes every `$x` a read-only reference to `x`, even where it assigns, and has no `$x`
+      // variable.
       "a store's `$x` that is assigned or updated reads `x`, and is no variable",
       '<script>\n  import { writable } from "svelte/store";\n  let a = writable(0);\n  $a = 1;\n  a = writable(2);\n  let b = writable(0);\n  $b += 1;\n  b = writable(2);\n  let c = writable(0);\n  $c++;\n  c = writable(2);\n  let d = writable(0);\n  ++$d;\n  d = writable(2);\n  let e = writable(0);\n  e = writable(1);\n  $e = 2;\n  console.log(a, b, c, d, e);\n</script>\n',
       { "no-useless-assignment": "error" },
@@ -3992,7 +3998,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       [],
     ],
     [
-      // A block of the markup is no function: what is in it is in the code path of the component.
+      // A markup block isn't a function, so its contents are in the component's code path.
       "an assignment in an `{#each}` is in the code path of the component",
       "<script>\n  let { items } = $props();\n  let n = 0;\n</script>\n\n{#each items as x (x)}\n  <p data-n={n++}>{x}</p>\n{/each}\n",
       { "no-useless-assignment": "error" },
@@ -4000,7 +4006,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       [],
     ],
     [
-      // The loops of `$:` statements are in the code path of the component like any other.
+      // Loops in `$:` statements are in the component's code path like any other.
       "a loop in a `$:` statement can repeat",
       "<script>\n  export let rows = []\n  $: {\n    for (let i = 0; i < rows.length; i++) {\n      rows[i] = String(rows[i])\n    }\n  }\n  $: for (const row of rows) {\n    console.log(row)\n  }\n</script>\n",
       { "no-unreachable-loop": "error" },
@@ -4198,9 +4204,9 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // svelte-eslint-parser parses the scripts as one program, with white space for the markup between them and for a script in
-  // the markup, before the code of the markup. Each script has the statements that start and end in it. The `lang` of the
-  // last one decides how they are parsed.
+  // svelte-eslint-parser parses the scripts as one program, with whitespace for the markup between them and for a
+  // script in the markup, before the markup's code. Each script has the statements that start and end in it. The last
+  // script's `lang` decides how they're parsed.
   const unterminated = "null Parsing error: The script is unterminated [fatal]";
   const isNeverReassigned = "prefer-const 'x' is never reassigned. Use 'const' instead.";
   test.each([
@@ -4334,8 +4340,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // For svelte-eslint-parser the statements of a script are in a `SvelteScriptElement`, not in the `Program`, so ESLint's
-  // `canFix` of no-var does not take them.
+  // For svelte-eslint-parser a script's statements are in a `SvelteScriptElement`, not in the `Program`, so no-var's
+  // `canFix` in ESLint doesn't accept them.
   test(
     "a `var` at the top of a script is reported without a fix",
     async () => {
@@ -4353,9 +4359,9 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // The same for the other rules that ask whether a statement is in the `Program` or in a list of statements, or that look
-  // at the `body` of the `Program`. What is reported is what ESLint 10.11 reports with svelte-eslint-parser 1.9: of a statement
-  // in a block or a function, not of the same at the top of the script.
+  // The same holds for the other rules that check whether a statement is in the `Program` or in a statement list, or
+  // that look at the `Program`'s `body`. The expected reports are what ESLint 10.11 reports with svelte-eslint-parser
+  // 1.9: for a statement in a block or a function, but not for the same statement at the top of the script.
   const inTypeScript = (text: string) => `<script lang="ts">${text}</script>`;
   test.each([
     [
@@ -4474,7 +4480,7 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // Where svelte-eslint-parser and Svelte read a start tag of a block otherwise than it is read here, ESLint lints the component.
+  // If svelte-eslint-parser and Svelte read a block's start tag differently from here, ESLint lints the component.
   test.each([
     [
       "a value of `lang` that may be a mustache",
@@ -4521,22 +4527,23 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       "a script at the top level that svelte-eslint-parser leaves in the markup",
       "{#if x}{/if}<script>let x=1;</script>",
     ],
-    // Svelte's words for it name the clauses that the block takes.
+    // Svelte's message for it names the clauses the block accepts.
     ["a clause that the block does not take", "<script>let x=1;</script>{#if x}{:then}{/if}"],
   ])(
     "ESLint lints a component with %s",
     async (_, text) => {
       const result = await lint(component(text, { "prefer-const": "error" }), [], []);
-      // What the parser throws there ends the run.
+      // The parser's throw there ends the run.
       expect(result.stderr).toContain("error: parsed in JavaScript");
       expect(result.exitCode).toBe(2);
     },
     timeout,
   );
 
-  // The rule runs here, and its fix makes a component that ESLint lints, as it would lint the file with that text.
+  // The rule runs natively, and its fix produces a component that ESLint lints, as it would lint the file with that
+  // text.
   test(
-    "ESLint lints a component that a fix makes one that is not read here",
+    "ESLint lints a component that a fix turns into one that isn't read natively",
     async () => {
       const files = {
         ...svelteParser,
@@ -4568,12 +4575,12 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
       `<script>let x=1;</script>\n<svelte:head><script nonce={x} src="{x.src}"></script></svelte:head>`,
     ],
     ["a script in a comment of the markup", "<script>let x=1;</script>\n<p>{/* <script src={x}></script> */ x}</p>"],
-    // Svelte reads the attributes of a block at the top level as they are written.
+    // Svelte reads a top-level block's attributes as written.
     [
       "braces in a value of the start tag of the style at the top level",
       `<script>let x=1;</script>\n<style media="a{b}">p {}</style>`,
     ],
-    // svelte-eslint-parser takes these for templates, which are no blocks without a `lang`.
+    // svelte-eslint-parser treats these as templates, which aren't blocks without a `lang`.
     ["a component `Template` that closes itself", "<script>let x=1;</script>\n<Template options={x.y()} {x} />"],
     [
       "a component `Template` with a comment and a `language` in it",
@@ -4592,7 +4599,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // svelte-eslint-parser parses a component as a module, whatever `sourceType` says: what its script declares is no global.
+  // svelte-eslint-parser parses a component as a module, whatever `sourceType` says, so its script's declarations
+  // aren't globals.
   test(
     'a component with `sourceType: "script"` is a module',
     async () => {
@@ -4611,8 +4619,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // svelte-eslint-parser reads `\s` between the attributes of a template, and blanks one with a `lang` of another language: `y`
-  // is not read. A `lang` behind a quoted value is an attribute too.
+  // svelte-eslint-parser reads `\s` between a template's attributes, and blanks one whose `lang` is another language,
+  // so `y` isn't read. A `lang` after a quoted value is an attribute too.
   test.each([
     ["\\u00a0 before the `=` of its `lang`", '<template lang ="pug">', false],
     ["\\ufeff before the `=` of its `lang`", '<template lang﻿="pug">', false],
@@ -4637,7 +4645,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // What the rules here report of `let a = 1`, or what ends the run where ESLint lints the component with the parser that throws.
+  // What the native rules report for `let a = 1`, or the error that ends the run when ESLint lints the component with
+  // the throwing parser.
   const routed = (result: Awaited<ReturnType<typeof lint>>, text: string, isHere: boolean) => {
     if (!isHere) {
       expect(result.stderr).toContain("error: parsed in JavaScript");
@@ -4652,7 +4661,8 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     expect(result.exitCode).toBe(1);
   };
 
-  // svelte-eslint-parser calls a function as `compilerOptions.runes` for each component, unless `svelteFeatures.runes` decides.
+  // svelte-eslint-parser calls a function given as `compilerOptions.runes` for each component, unless
+  // `svelteFeatures.runes` decides.
   test.each([
     ["a function", "svelteConfig: { compilerOptions: { runes: () => false } }", false],
     ["false", "svelteConfig: { compilerOptions: { runes: false } }", true],
@@ -4675,8 +4685,9 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
-  // typescript-eslint reads `generics` as the type parameters of `void function<..>(){}` in a module of its own, where TypeScript
-  // 5 takes `await` for a name. The parser here does not, so ESLint lints such a component. `out T` it refuses too.
+  // typescript-eslint reads `generics` as the type parameters of `void function<..>(){}` in a separate module, where
+  // TypeScript 5 treats `await` as a name. The native parser doesn't, so ESLint lints such a component. It also rejects
+  // `out T`.
   test.each([
     ["await", false],
     ["out T", true],
@@ -4695,9 +4706,9 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
   );
 });
 
-// eslint-plugin-svelte as a configuration loads it. The rules here answer for those of its rules that they have, on the components
-// that are linted here, whatever the configuration calls the plugin, and its processor runs here: these throw where ESLint runs
-// them. `more`: the source of more of its rules, which are not here, as properties of an object.
+// eslint-plugin-svelte as a config loads it. The native rules replace the plugin's rules they port on natively linted
+// components, whatever name the config gives the plugin, and its processor runs natively: these throw if ESLint runs
+// them. `more` is the source of more of its rules without native ports, as object properties.
 function sveltePorts(more = "") {
   return {
     ...sveltePackage("rules"),
@@ -4731,11 +4742,11 @@ function sveltePorts(more = "") {
 
 const sveltePlugin = sveltePorts();
 
-// A fake `eslint` whose `Linter` lints as the `runRules` of ESLint 10 does, on a `Program` of one line from a fake
-// svelte-eslint-parser that has `getStyleContext`: it sets up the rules in the order of the configuration, then parses every
-// key as a selector and calls the listeners, and says of what they throw what its `Linter` says. Its configurations have
-// `getRuleDefinition`, so the worker traces the rules. `withTraverser`: the traversal is in `lib/linter/source-code-traverser.js`,
-// as in ESLint 10, else in the `Linter`'s module.
+// A fake `eslint` whose `Linter` lints the way ESLint 10's `runRules` does, on a one-line `Program` from a fake
+// svelte-eslint-parser that has `getStyleContext`: it sets up the rules in config order, then parses every key as a
+// selector and calls the listeners, and reports their throws the way its `Linter` does. Its configs have
+// `getRuleDefinition`, so the worker traces the rules. With `withTraverser`, the traversal is in
+// `lib/linter/source-code-traverser.js`, as in ESLint 10, otherwise in the `Linter`'s module.
 function eslintTen(withTraverser: boolean) {
   const traverser = `class SourceCodeTraverser {
     static getInstance() {
@@ -4839,15 +4850,15 @@ function eslintTen(withTraverser: boolean) {
   };
 }
 
-// `shout` of `shouting` without its fix.
+// `shouting`'s `shout` without its fix.
 const quietShout = `{
   create: ({ report }) => ({
     Line: ({ lines }) => lines.forEach((line, i) => line.includes("LOUD") && report({ line: i + 1, message: "Shouting." })),
   }),
 }`;
 
-// A component, linted with the rules of eslint-plugin-svelte as `svelte/..` and as `sv/..`, and with `local/shout`, which only
-// ESLint runs: see `shouting`.
+// A component, linted with eslint-plugin-svelte's rules as `svelte/..` and as `sv/..`, and with `local/shout`, which
+// only ESLint runs: see `shouting`.
 function svelteRules(text: string, rules: Record<string, unknown>) {
   return {
     ...shouting(text, {}),
@@ -4865,13 +4876,14 @@ function svelteRules(text: string, rules: Record<string, unknown>) {
   };
 }
 
-// `probe/component`, a rule of a JavaScript plugin that runs in the host on the tree and the scopes of svelte-eslint-parser that
-// the component is presented as, and reports what it sees at the `Program`, as JSON. Places are `type@start`, ranges `start-end`.
-// - `nodes`: each node of the component, and each node of code that is the child of one: `type start-end < parent`.
-// - `bindings`: each variable that is declared outside the scripts: `[name, the block of its scope, the node of its
-//   definition, the nodes of the component that its references are in]`.
-// - `references`: each reference of each scope, `name start-end rw -> variable`, the variable `name@start-end` of the name of
-//   its definition, or `null`.
+// `probe/component`, a JavaScript plugin rule that runs in the host on the svelte-eslint-parser tree and scopes the
+// component is presented as, and reports what it sees at the `Program` as JSON. Positions are `type@start`, ranges
+// `start-end`.
+// - `nodes`: each component node, and each code node that's a child of one: `type start-end < parent`.
+// - `bindings`: each variable declared outside the scripts: `[name, its scope's block, its definition's node, the
+//   component nodes its references are in]`.
+// - `references`: each reference of each scope, `name start-end rw -> variable`, where the variable is `name@start-end`
+//   of its definition's name, or `null`.
 const componentProbe = `{
   create: context => ({
     Program(program) {
@@ -4930,15 +4942,15 @@ interface Probed {
   references: string[];
 }
 
-// What `probe/component` saw of the first file.
+// What `probe/component` saw in the first file.
 function probed(raw: string): Probed {
   const [{ messages }] = JSON.parse(raw);
   return JSON.parse(messages.find((it: { ruleId: string }) => it.ruleId === "probe/component").message);
 }
 
-describe.concurrent("the rules of eslint-plugin-svelte here", () => {
+describe.concurrent("eslint-plugin-svelte's native rules", () => {
   test(
-    "run on a component in the place of those of the package, under any name of it, and leave what ESLint runs",
+    "replace the package's rules on a component, under any plugin name, and leave ESLint the rest",
     async () => {
       const text = "<script>\n  let html = 'LOUD';\n</script>\n<p>{@html html}</p>{@debug html}\n";
       const rules = { "svelte/no-at-html-tags": "error", "sv/no-at-debug-tags": "warn", "local/shout": "error" };
@@ -4954,7 +4966,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "are native to --doctor, under any name of the plugin",
+    "are native to --doctor, under any plugin name",
     async () => {
       const rules = { "svelte/no-at-html-tags": "error", "sv/no-at-debug-tags": "warn", "local/shout": "error" };
       const result = await lint(svelteRules("<p>{@html a}</p>\n", rules), ["--doctor", "-f", "json"]);
@@ -4970,12 +4982,12 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "are native to --doctor where the component is linted here, and its other components go to ESLint",
+    "are native to --doctor where the component is linted natively, and its other components go to ESLint",
     async () => {
       const rules = { "svelte/no-at-html-tags": "error" };
       const files = {
         ...svelteRules("<p>{@html a}</p>\n", rules),
-        // What is in a template whose `lang` is not written in lower case is not read here as Svelte reads it.
+        // A template whose `lang` isn't written in lower case isn't read here the way Svelte reads it.
         "b.svelte": '<script>let x = 1;</script><template LANG="pug">p</template>{x}\n',
       };
       const result = await lint(files, ["--doctor", "-f", "json"]);
@@ -4990,7 +5002,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "run where only a comment of the component turns them on, under any name of the plugin",
+    "run when only a comment in the component turns them on, under any plugin name",
     async () => {
       const text = `<script>/* eslint svelte/no-at-html-tags: "error", sv/no-at-debug-tags: "warn" */ let a = "x";</script>{@html a}{@debug a}\n`;
       const result = await lint(svelteRules(text, {}), ["-f", "json"]);
@@ -5003,9 +5015,9 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A fake `eslint` whose `Linter` runs the rules it is given on a `Program` of one node, which has its range: `element`, after a
-  // fix another one. It calls each listener once, with the `Program` where the key is about it alone, else with the element, and a
-  // code path end with the `Program`, as ESLint does.
+  // A fake `eslint` whose `Linter` runs the rules it's given on a one-node `Program` with the range of `element`, which
+  // a fix replaces. It calls each listener once, with the `Program` where the key is only about it, otherwise with the
+  // element, and a code path end with the `Program`, as ESLint does.
   const traversingEslint = (element: object) => ({
     "node_modules/eslint/lib/config/flat-config-array.js": `
       exports.FlatConfigArray = class extends Array {
@@ -5050,10 +5062,11 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
       };`,
   });
 
-  // ESLint sorts what it reports by line and column alone. What starts at one place stays in the order of its traversal: on
-  // entering a node before on leaving it, of nodes with one range the outer first, and on one node the less specific selector
-  // first, then the order of the rules. That decides which of two fixes of one range is applied. Here a rule that only ESLint
-  // runs fixes what `svelte/no-raw-special-elements` fixes, which listens with `SvelteElement[kind="html"]`.
+  // ESLint sorts its reports by line and column only. Reports that start at one position stay in traversal order: on
+  // entering a node before on leaving it, the outer of two nodes with the same range first, and on one node the less
+  // specific selector first, then rule order. That decides which of two fixes for one range is applied. Here a rule
+  // that only ESLint runs fixes what `svelte/no-raw-special-elements` fixes, which listens with
+  // `SvelteElement[kind="html"]`.
   test.each([
     ["on leaving the element, after the rule here", "SvelteElement:exit", true, "<svelte:head>x</svelte:head>"],
     ["on entering it by its type, before the rule here", "SvelteElement", true, "<svelte:head>local</svelte:head>"],
@@ -5137,10 +5150,10 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // ESLint ends the code path of the program after every listener of `Program:exit`, where `no-unused-vars` reports, whatever
-  // the order of the rules.
+  // ESLint ends the program's code path after every `Program:exit` listener, where `no-unused-vars` reports, whatever
+  // the rule order.
   test(
-    "come after what the rules here report when the program ends where ESLint's own report when its code path ends",
+    "report after the native rules' end-of-program reports when ESLint's own report at the end of the code path",
     async () => {
       const text = "<script>const unused = 1;</script>";
       const files = {
@@ -5172,12 +5185,12 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A node of `tree`: its type, its range, and what is in it.
+  // A node of `tree`: its type, its range, and its children.
   type Tree = [type: string, start: number, end: number, children?: Tree[]];
 
-  // A fake `eslint` whose `Linter` has `tree` of the component `text` and calls each listener of a rule once: with the node at
-  // `on` in the order of a walk, and for an event of a code path with that node last, as ESLint does. The children of a node are
-  // what it has under its only visitor key.
+  // A fake `eslint` whose `Linter` has the tree `tree` for the component `text` and calls each listener of a rule once:
+  // with the node at `on` in walk order, and for a code path event with that node last, as ESLint does. A node's
+  // children are the nodes under its only visitor key.
   const listeningEslint = (text: string, tree: Tree, on: number) => ({
     ...traversingEslint({}),
     "node_modules/eslint/index.js": `
@@ -5214,9 +5227,9 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
       };`,
   });
 
-  // What starts at one place comes in the order of ESLint's traversal, wherever its rule runs: the rules here say what their
-  // listeners are called with, on the nodes of Bun's program or of the component, also when they listen by type alone, and on
-  // the steps of a code path.
+  // Reports that start at one position come in ESLint's traversal order, wherever their rule runs: the native rules say
+  // what their listeners are called with, on nodes of Bun's program or the component, also when they listen by type
+  // only, and on code path steps.
   test.each([
     [
       "by the type of the node alone, in the order of the rules",
@@ -5718,7 +5731,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
             rules: ${JSON.stringify(rules)},
           }];`,
       };
-      // A route of SvelteKit.
+      // A SvelteKit route.
       if (route) {
         files[route] = files["a.svelte"];
         files["package.json"] = JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } });
@@ -5734,7 +5747,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "report where the component has it, in UTF-16 code units, behind a byte order mark and CRLF line breaks",
+    "report component positions in UTF-16 code units, after a byte order mark and with CRLF line breaks",
     async () => {
       const text =
         "\uFEFF<script>\r\n  let a = '\u{1F600}';\r\n</script>\r\n<p>\u{1F600} {@html a}</p>{@debug a}\r\n<head>é</head>\r\n";
@@ -5793,7 +5806,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "fix with the rules that run on the program, where their fixes overlap",
+    "fix together with the rules that run on the program, where their fixes overlap",
     async () => {
       const text = "<script>\n  let a = 1;\n</script>\n<head>{!!a ? 1 : 2}</head>\n";
       const rules = {
@@ -5811,7 +5824,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "are what the comments of the program disable, and HTML comments are not, as without the processor",
+    "are disabled by the program's comments but not by HTML comments, as without the processor",
     async () => {
       const text = [
         "<script>",
@@ -5839,7 +5852,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "see the component that fixes have made, on each pass",
+    "see the component that fixes produced, on each pass",
     async () => {
       const text = "<script>let a = '';</script><p>{@html a}</p>\n";
       const rules = { "svelte/no-at-html-tags": "error", "prefer-const": "error" };
@@ -5851,9 +5864,9 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "see the component as svelte-eslint-parser has it, with the code of its program in it",
+    "see the component as svelte-eslint-parser has it, with its program's code inside",
     async () => {
-      // From the expression of the value of the attribute up to the `Program`, and a script with its statement.
+      // From the attribute value's expression up to the `Program`, and a script with its statement.
       const text = "<script>\n  let value = 0;\n</script>\n<p title={value}>{value}</p>\n";
       const result = await lint(probing(text), ["-f", "json"]);
       expect(probed(result.raw).nodes).toMatchInlineSnapshot(`
@@ -5882,9 +5895,9 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // What svelte-eslint-parser 1.9.0 makes of each, as a rule of a JavaScript plugin sees it (`probe/component`): every node of
-  // the component and every node of code in one, and the nodes of the component that the references of what blocks, directives
-  // and snippets declare are in.
+  // What svelte-eslint-parser 1.9.0 builds for each, as a JavaScript plugin rule sees it (`probe/component`): every
+  // component node and every code node inside one, and the component nodes that contain the references to what blocks,
+  // directives and snippets declare.
   test.each([
     [
       "names of directives that are code, and names of components with dots",
@@ -6024,7 +6037,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
       ],
     ],
     [
-      // typescript-eslint's parser throws at `out` on the type parameter of a function.
+      // typescript-eslint's parser throws on `out` in a function's type parameter.
       "generics that typescript-eslint's parser does not take for those of a function, as an attribute",
       '<script lang="ts" generics="out T, U">let a: T;</script>{a}',
       [
@@ -6072,7 +6085,8 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
       [],
     ],
     [
-      // The last `{` before it is in the comment, and a line comment only ends at a line feed: no two functions.
+      // The last `{` before it is in the comment, and a line comment only ends at a line feed, so these aren't two
+      // functions.
       "the value of a binding that is no two functions as a sequence, behind a brace in a comment or a line comment that ends at a carriage return",
       "<input bind:value={/* { */ get, set} /><input bind:value={// (\r get, set} />",
       [
@@ -6095,7 +6109,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
       [],
     ],
     [
-      // Svelte decodes the references of a text first. An `{#await}` keeps its texts.
+      // Svelte decodes a text's references first. An `{#await}` keeps its texts.
       "blocks without the texts at either end that are white space once decoded",
       "{#if a}&#32;{:else}&nbsp;{/if}{#each xs as x}&#10;{:else}&Tab;{/each}{#key k}&#x20;x&nbsp{/key}{#await p}&nbsp;{/await}",
       [
@@ -6141,7 +6155,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "give the rules here a sequence of the markup as one expression, unless it is the two functions of a binding",
+    "pass a markup sequence to the native rules as one expression, unless it's a binding's two functions",
     async () => {
       const text =
         "<input bind:value={/* { */ get, set} /><input bind:value={// (\r get, set} /><input bind:value={get, set} />{a, b}";
@@ -6155,8 +6169,8 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // The references of each scope, and what each resolves to, as svelte-eslint-parser 1.9.0's scope manager has them: `bind:`
-  // reads and writes, `$:` writes what it declares. The write of the exported prop is no reference of a scope.
+  // The references of each scope, and what each resolves to, as svelte-eslint-parser 1.9.0's scope manager has them:
+  // `bind:` reads and writes, `$:` writes what it declares. The exported prop's write isn't a scope reference.
   test(
     "have the references of svelte-eslint-parser's scopes",
     async () => {
@@ -6178,7 +6192,7 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "see what of the component each scope of a block stands for, where the blocks declare the same name",
+    "see which component node each block scope stands for, where the blocks declare the same name",
     async () => {
       const text = [
         "<script>let value = 0, items = [], p;</script>",
@@ -6255,8 +6269,8 @@ describe.concurrent("the rules of eslint-plugin-svelte here", () => {
   );
 });
 
-// Each rule on a component that it reports something in, and something it leaves alone, as ESLint reports it there.
-describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
+// Each rule on a component where it reports something and leaves something alone, as ESLint reports it there.
+describe.concurrent("eslint-plugin-svelte's native syntax rules", () => {
   test.each([
     [
       "no-dupe-else-if-blocks",
@@ -6268,8 +6282,9 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
       "<script>let a, b;</script>\n<button on:click={a} on:click={ a } on:click={b} on:focus={a}>x</button>\n",
       "a.svelte: 2:9 svelte/no-dupe-on-directives This `on:click` directive is the same and duplicate directives in L2.\na.svelte: 2:22 svelte/no-dupe-on-directives This `on:click` directive is the same and duplicate directives in L2.",
     ],
-    // In the value of a `style` attribute, as eslint-plugin-svelte's safe parser of CSS reads it: a mustache between
-    // declarations stands for the strings it can be, an at-rule or a mustache in a comment hides the whole value.
+    // In a `style` attribute's value, as eslint-plugin-svelte's safe CSS parser reads it: a mustache between
+    // declarations stands for the strings it can evaluate to, and an at-rule or a mustache in a comment hides the whole
+    // value.
     [
       "no-dupe-style-properties",
       '<div style="color: red; {x ? \'color: blue\' : \'margin: 0\'}; color: {c}"></div>\n<div style="color: red background: blue; background: x"></div>\n<div style="*colör: red; *colör: blue"></div>\n<div style:color="red" style="color: blue; /* color: x */"></div>\n<div style="color: red; @media x; color: blue"></div>\n<div style="color: red; /* {c} */ color: blue"></div>\n<div style="color: red; {x ? \'color: blue\' : \'color: green\'}"></div>\n<div style="{x ? \'color: blue\' : \'color: green\'}"></div>\n',
@@ -6335,7 +6350,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // The safe parser makes a declaration of what follows each word before another `:`, one after the other.
+  // The safe parser makes a separate declaration of what follows each word before another `:`, one after another.
   test(
     "svelte/no-dupe-style-properties reads a value of 100,000 declarations without a `;` between them",
     async () => {
@@ -6351,8 +6366,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // The parser makes `a || b || c` and `a.b.c` without recursion, and declares any number of constants that name each other.
-  // Each input is deep enough to overflow the stack of a debug build in a rule that recurses on it.
+  // The parser builds `a || b || c` and `a.b.c` without recursion, and declares any number of constants that name each
+  // other. Each input is deep enough to overflow a debug build's stack in a rule that recurses on it.
   const constants = (count: number, last: string) =>
     Array.from({ length: count }, (_, i) => `const v${i + 1} = ${i ? `v${i}` : last};`).join("\n");
   test.each([
@@ -6382,7 +6397,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "run under what eslint-plugin-svelte finds of runes, Svelte and SvelteKit",
+    "run under the runes, Svelte and SvelteKit context that eslint-plugin-svelte finds",
     async () => {
       const page = "<script>\n  let { data, user } = $props();\n  $: a = 1;\n  $inspect(data);\n</script>\n";
       const module = '<script context="module">\n  export function load() {}\n</script>\n';
@@ -6397,7 +6412,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
       const files = {
         ...svelteRules(page, rules),
         "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
-        // What svelte-eslint-parser reads of it without running it.
+        // What svelte-eslint-parser reads from it without running it.
         "svelte.config.js":
           "const files = { routes: 'app/pages' };\nexport default { kit: { files }, compilerOptions: { runes: false } };\n",
         "app/pages/+page.svelte": page,
@@ -6406,7 +6421,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
       };
       delete files["a.svelte"];
       const result = await lint(files, ["-f", "json"], []);
-      // Only in the routes of the configuration, and without runes there.
+      // Only in the config's routes, and without runes there.
       const literal =
         "svelte/no-reactive-literals Do not assign literal values inside reactive statements unless absolutely necessary.";
       expect(summary(result.raw)).toBe(
@@ -6423,7 +6438,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "svelte/no-reactive-functions throws as it does under ESLint 10",
+    "svelte/no-reactive-functions throws like it does under ESLint 10",
     async () => {
       const text =
         "<svelte:options runes={false} />\n<script>\n  $: format = (value) => value.toFixed(2);\n</script>\n";
@@ -6436,8 +6451,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // svelte/no-inspect listens to every `Identifier` of ESLint's tree, and svelte-eslint-parser finds runes by them: a type
-  // parameter of `generics` is one, and an import without `as` has two.
+  // svelte/no-inspect listens to every `Identifier` in ESLint's tree, and svelte-eslint-parser finds runes by them: a
+  // `generics` type parameter is one, and an import without `as` has two.
   const inspected = (text: string) => {
     const rules = { "svelte/no-inspect": "error", "svelte/no-reactive-literals": "error" };
     return {
@@ -6475,7 +6490,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "svelte/no-inspect reports a type parameter of generics whose name has an escape where it is written",
+    "svelte/no-inspect reports a generics type parameter whose name has an escape, at its source position",
     async () => {
       const result = await lint(inspected('<script lang="ts" generics="\\u0024inspect"></script>\n'), ["-f", "json"]);
       const [{ messages }] = JSON.parse(result.raw);
@@ -6487,8 +6502,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // svelte-eslint-parser reads `svelte.config.js` without running it, constants that are destructured too: of an object pattern
-  // it follows the first property with a name, wherever the name is that it looks for.
+  // svelte-eslint-parser reads `svelte.config.js` without running it, including destructured constants: in an object
+  // pattern it follows the first property with a name, wherever the name it looks for is.
   test.each([
     ["destructured", "const { runes } = { runes: false };\nexport default { compilerOptions: { runes } };\n", false],
     [
@@ -6526,7 +6541,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "the routes of a svelte.config.js that destructures them",
+    "reads the routes of a svelte.config.js that destructures them",
     async () => {
       const module = '<script context="module">\n  export function load() {}\n</script>\n';
       const rules = { "svelte/no-export-load-in-svelte-module-in-kit-pages": "error" };
@@ -6546,8 +6561,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // svelte-eslint-parser parses `svelte.config.js` with espree before the component, and what espree throws is the parsing
-  // error of the component, at its place in the configuration.
+  // svelte-eslint-parser parses `svelte.config.js` with espree before the component, and espree's error becomes the
+  // component's parsing error, at its position in the config.
   test.each([
     ["export default { compilerOptions: ;\n", "1:35 2 null Parsing error: Unexpected token ;"],
     [
@@ -6566,7 +6581,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // ESLint 10.11.0 with svelte-eslint-parser 1.9.0, as somebody who is not root: what `readFileSync` throws, without a place.
+  // ESLint 10.11.0 with svelte-eslint-parser 1.9.0, as a non-root user: what `readFileSync` throws, without a position.
   test.skipIf(isWindows || process.getuid?.() === 0)(
     "a svelte.config.js that cannot be read",
     async () => {
@@ -6590,8 +6605,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `getSvelteKitContext` calls `replace` on the routes, which every rule of eslint-plugin-svelte asks for when ESLint makes it,
-  // once the component is parsed.
+  // `getSvelteKitContext` calls `replace` on the routes, which every eslint-plugin-svelte rule requests when ESLint
+  // creates it, after the component is parsed.
   test.each([
     ['<script context="module">\n  export function load() {}\n</script>\n', []],
     ["<script>const =;</script>\n", ["1:15 2 null Parsing error: Unexpected token ="]],
@@ -6624,8 +6639,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // ESLint makes the rules in the order of the configuration, and what the first that fails throws ends the run. The fake `eslint`
-  // throws what ESLint's `Linter` makes of the error. `local/boom` is off, and the comment that turns it on has ESLint run it.
+  // ESLint creates the rules in config order, and the first failure's error ends the run. The fake `eslint` throws what
+  // ESLint's `Linter` makes of the error. `local/boom` is off, and the comment that turns it on makes ESLint run it.
   test.each([["svelte/no-inspect", "((intermediate value) ?? (intermediate value))?.replace is not a function"]])(
     "where the routes of SvelteKit are no string, a rule that fails to load before one that only ESLint runs is %s",
     async (first, said) => {
@@ -6652,8 +6667,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `svelte/late`, which is not here, only ESLint runs, so it runs `local/early` too. ESLint makes all rules in the order of the
-  // configuration before it visits a node, so the first that throws as it is made fails.
+  // `svelte/late`, which has no native port, only ESLint runs, so ESLint runs `local/early` too. ESLint creates all
+  // rules in config order before it visits a node, so the first one that throws while being created fails.
   test.each([
     [["local/early", "svelte/late"], "Error while loading rule 'local/early': EARLY"],
     [["svelte/late", "local/early"], "Error while loading rule 'svelte/late': LATE"],
@@ -6683,8 +6698,9 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A fake `eslint` that sets the rules up and calls their listeners as the `runRules` of ESLint 10 does, and says of what they
-  // throw what its `Linter` says. Its configurations have `getRuleDefinition`, so the worker traces the rules that only it runs.
+  // A fake `eslint` that sets the rules up and calls their listeners the way ESLint 10's `runRules` does, and reports
+  // their throws the way its `Linter` does. Its configs have `getRuleDefinition`, so the worker traces the rules that
+  // only it runs.
   const settingUpEslint = {
     "node_modules/eslint/lib/config/flat-config-array.js": `
       exports.FlatConfigArray = class extends Array {
@@ -6741,10 +6757,11 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
       };`,
   };
 
-  // `local/early` throws in `create`; `svelte/late`, which is not here, only ESLint runs, so it runs both. ESLint makes all rules
-  // before it calls a listener, so what a listener of `svelte/late` throws comes after `local/early` in either order, also where
-  // its message looks like one of a rule that failed to load. Where `svelte/late` fails as ESLint sets it up, without saying
-  // that it failed to load, it fails first if it comes first. What is expected is what ESLint 10.11.0 says with the same rules.
+  // `local/early` throws in `create`. `svelte/late`, which has no native port, only ESLint runs, so it runs both.
+  // ESLint creates all rules before it calls a listener, so a throw from a `svelte/late` listener comes after
+  // `local/early` in either order, even when its message looks like a rule that failed to load. If `svelte/late` fails
+  // while ESLint sets it up, without saying it failed to load, it fails first if it comes first. The expected output is
+  // what ESLint 10.11.0 says with the same rules.
   test.each([
     ["has a listener whose error says it failed to load", "listener", "early", "local/early"],
     ["has a listener whose error says it failed to load", "listener", "late", "local/early"],
@@ -6788,10 +6805,10 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `svelte/keys`, which only ESLint runs, returns listeners whose keys cannot be read. ESLint reads them once it has made the rule,
-  // so what that throws does not say that the rule failed to load. What is expected is what ESLint 10.11.0 says.
+  // `svelte/keys`, which only ESLint runs, returns listeners whose keys can't be read. ESLint reads them after creating
+  // the rule, so that throw doesn't say the rule failed to load. The expected output is what ESLint 10.11.0 says.
   test(
-    "a rule that only ESLint runs whose listeners throw as ESLint reads their keys fails as in ESLint",
+    "a rule that only ESLint runs whose listeners throw while ESLint reads their keys fails like in ESLint",
     async () => {
       const files = {
         ...svelteRules("<p></p>\n", {}),
@@ -6810,11 +6827,12 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A comment configures `local/bad`, so only ESLint runs it. `svelte/no-inspect` fails to load where the routes of SvelteKit are no
-  // string. ESLint parses the keys of the listeners as selectors and calls the listeners once it has made every rule, so what
-  // `local/bad` throws there comes after `svelte/no-inspect` in either order, also where the `eslint` has no `SourceCodeTraverser`,
-  // whose traversal says that every rule is set up. Its keys and listeners it reads as it sets `local/bad` up: what they throw
-  // fails first if `local/bad` comes first. What is expected is what ESLint 10.11.0 says with the same rules and comment.
+  // A comment configures `local/bad`, so only ESLint runs it. `svelte/no-inspect` fails to load when SvelteKit's routes
+  // aren't a string. ESLint parses the listener keys as selectors and calls the listeners after creating every rule, so
+  // a throw from `local/bad` there comes after `svelte/no-inspect` in either order, including when the `eslint` has no
+  // `SourceCodeTraverser`, whose traversal signals that every rule is set up. It reads the keys and listeners while
+  // setting `local/bad` up, so their throws fail first if `local/bad` comes first. The expected output is what ESLint
+  // 10.11.0 says with the same rules and comment.
   const loading =
     "Error while loading rule 'svelte/no-inspect': ((intermediate value) ?? (intermediate value))?.replace is not a function";
   test.each(
@@ -6859,7 +6877,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `local/boom` runs here, in the host, and throws as it is made.
+  // `local/boom` runs natively, in the host, and throws while being created.
   test.each([
     [["local/boom", "svelte/no-inspect"], "local/boom", "Local failure"],
     [
@@ -6893,7 +6911,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A rule before it that fails as it is set up fails first, also where what it throws does not say that it failed to load.
+  // An earlier rule that fails while being set up fails first, even if its error doesn't say it failed to load.
   test.each([
     ["returns nothing", "create() {}", "The create() function for rule 'local/empty' did not return an object."],
     [
@@ -6936,7 +6954,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `local/touch` runs in the host. ESLint makes the rules before the one that fails to load, and calls no listener.
+  // `local/touch` runs in the host. ESLint creates the rules before the one that fails to load, and calls no listener.
   test.each([
     [["local/touch", "svelte/no-inspect"], "create\n"],
     [["svelte/no-inspect", "local/touch"], ""],
@@ -6977,8 +6995,9 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A `svelte/compiler` that warns about each `<img` without an `alt` and each `WARN`, and fails on `FAIL`, and a `typescript`
-  // that leaves the code as it is, with a source map of that. Each compiles is a line of `compiled.txt`.
+  // A `svelte/compiler` that warns about each `<img` without an `alt` and each `WARN`, and fails on `FAIL`, and a
+  // `typescript` that leaves the code unchanged, with a source map for that. Each compilation is a line in
+  // `compiled.txt`.
   const fakeCompiler = {
     "node_modules/svelte/package.json": JSON.stringify({
       name: "svelte",
@@ -7028,10 +7047,10 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
       }];`,
   });
 
-  // The compiler warns about the transformed script, which maps back. A comment before an element or a block is about what is
-  // in it; a style sheet that no preprocessor of the project reads is not compiled, so its comments count as used.
+  // The compiler warns about the transformed script, which maps back. A comment before an element or a block applies to
+  // its contents. A style sheet that no project preprocessor reads isn't compiled, so its comments count as used.
   test(
-    "svelte/no-unused-svelte-ignore asks the project's compiler and reports the comments that ignore nothing it warns about",
+    "svelte/no-unused-svelte-ignore asks the project's compiler and reports the comments that ignore none of its warnings",
     async () => {
       const text = [
         '<script lang="ts">',
@@ -7072,9 +7091,9 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A warning about the last statement of the script is about that statement, also where no `;` ends it.
+  // A warning about the script's last statement belongs to that statement, even if no `;` ends it.
   test.each(["", ";"])(
-    "svelte/no-unused-svelte-ignore before the last statement of the script, ended with %j",
+    "svelte/no-unused-svelte-ignore before the script's last statement, ended with %j",
     async end => {
       const text = `<script>\n  let { items } = $props()\n  // svelte-ignore state_referenced_locally\n  let n = WARN${end}\n</script>\n{#each items as x (x)}<p data-n={n++}>{x}</p>{/each}\n`;
       const result = await lint(ignoring(text), ["-f", "json", "a.svelte"], []);
@@ -7084,10 +7103,10 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // The project's JavaScript runs only where the configuration has loaded eslint-plugin-svelte. Here `svelte/compiler` is next
-  // to the component, and would say so if it were loaded.
+  // The project's JavaScript only runs if the config has loaded eslint-plugin-svelte. Here `svelte/compiler` is next to
+  // the component, and would say so if it were loaded.
   test(
-    "svelte/no-unused-svelte-ignore loads no compiler and reports nothing where the configuration has not loaded the plugin",
+    "svelte/no-unused-svelte-ignore loads no compiler and reports nothing if the config hasn't loaded the plugin",
     async () => {
       const text = "<!-- svelte-ignore a11y_autofocus -->\n<p>x</p>\n<!-- svelte-ignore -->\n";
       const files = {
@@ -7108,7 +7127,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "svelte/no-unused-svelte-ignore says nothing of the codes where the compiler fails",
+    "svelte/no-unused-svelte-ignore reports nothing about codes if the compiler fails",
     async () => {
       const text =
         "<script>\n  const FAIL = 1;\n</script>\n<!-- svelte-ignore a11y_autofocus -->\n<p>{FAIL}</p>\n<!-- svelte-ignore -->\n";
@@ -7121,9 +7140,9 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // What throws outside of `compile` is the rule's own error, as it is under ESLint, not a compiler that warns about nothing.
+  // A throw outside of `compile` is the rule's own error, as under ESLint, not a compiler that warns about nothing.
   test(
-    "svelte/no-unused-svelte-ignore ends the run where asking the compiler throws",
+    "svelte/no-unused-svelte-ignore ends the run if asking the compiler throws",
     async () => {
       const text = "<!-- svelte-ignore a11y_autofocus -->\n<p>x</p>\n";
       const files = {
@@ -7140,8 +7159,8 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `decode` of @jridgewell/sourcemap-codec takes what is no digit, and what is past the end, for 0. The map of the last line of
-  // the script ends in the middle of a number, so the warning there maps to nowhere.
+  // @jridgewell/sourcemap-codec's `decode` treats a non-digit, and anything past the end, as 0. The map of the script's
+  // last line ends in the middle of a number, so the warning there maps to nowhere.
   test(
     "svelte/no-unused-svelte-ignore reads a source map that ends in the middle of a number",
     async () => {
@@ -7164,9 +7183,9 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // For a file that is no component eslint-plugin-svelte knows no runes, so a rule that needs them does not run there.
+  // For a file that isn't a component eslint-plugin-svelte knows no runes, so a rule that needs them doesn't run there.
   test(
-    "a rule that needs runes does not run on a file that is no component",
+    "a rule that needs runes doesn't run on a file that isn't a component",
     async () => {
       const files = { "a.js": "const $inspect = () => {};\n$inspect();\n" };
       const result = await lint(files, ["--rule", "svelte/no-inspect: error", "-f", "json", "a.js"]);
@@ -7177,11 +7196,12 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
   );
 });
 
-// eslint-plugin-svelte has TypeScript compile the scripts to the `target` of typescript-eslint's program, else to `ESNext`.
-describe.concurrent("svelte/no-unused-svelte-ignore with the target of the program", () => {
-  // A `typescript` that reads `target`, `files` and `references` of a configuration file, and says each target it compiles to
-  // in `targets.txt`. Below ES2022 it lowers the private field into a `WeakMap`, which this `svelte/compiler` refuses, as Svelte
-  // refuses `$state` that is no field or declaration.
+// eslint-plugin-svelte has TypeScript compile the scripts to the `target` of typescript-eslint's program, otherwise to
+// `ESNext`.
+describe.concurrent("svelte/no-unused-svelte-ignore with the program's target", () => {
+  // A `typescript` that reads a config file's `target`, `files` and `references`, and records each target it compiles
+  // to in `targets.txt`. Below ES2022 it lowers the private field into a `WeakMap`, which this `svelte/compiler`
+  // rejects, as Svelte rejects a `$state` that isn't a field or declaration.
   const compilers = {
     "node_modules/svelte/package.json": JSON.stringify({
       name: "svelte",
@@ -7280,9 +7300,9 @@ describe.concurrent("svelte/no-unused-svelte-ignore with the target of the progr
   );
 });
 
-// Each rule about the scopes of a component on one that it reports something in, and something it leaves alone, as ESLint
+// Each rule about a component's scopes, on a component where it reports something and leaves something alone, as ESLint
 // reports it there with svelte-eslint-parser 1.9.0 and eslint-plugin-svelte 3.23.1.
-describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
+describe.concurrent("eslint-plugin-svelte's native scope rules", () => {
   test.each([
     [
       "infinite-reactive-loop",
@@ -7339,23 +7359,23 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
       "a.svelte: 2:13 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.",
     ],
     [
-      // Upstream's tracker no longer follows a variable once it has found an instance in it mutable, and `$s` of a store is
-      // no variable.
+      // Upstream's tracker stops following a variable once it has found a mutable instance in it, and a store's `$s`
+      // isn't a variable.
       "prefer-svelte-reactivity after a mutable instance, and on a store",
       { "svelte/prefer-svelte-reactivity": "error" },
       '<script>\n  import { writable } from "svelte/store";\n  let items = $state(new Map());\n  function a() { items = new Map(items); items.set(1, 2); }\n  function b() { items = new Map(); }\n  const s = writable(new Set());\n  $s = new Set();\n  $s.add(1);\n</script>\n{a}{b}\n',
       "a.svelte: 4:26 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.",
     ],
     [
-      // The walk of `Date` pops the variable that the check of the `Date` left, so the walk of `Map` follows it again.
+      // The `Date` walk pops the variable that the `Date` check left, so the `Map` walk follows it again.
       "prefer-svelte-reactivity on another class after a mutable instance",
       { "svelte/prefer-svelte-reactivity": "error" },
       '<script>\n  let value = new Date();\n  value.setDate(1);\n  value = new Map();\n  value.set("x", 1);\n</script>\n',
       "a.svelte: 2:15 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Date class. Use SvelteDate instead.\na.svelte: 4:11 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.",
     ],
     [
-      // Through an alias the walk of `Date` has two frames, which pop `value` and `D`. In one walk of `Map` the second
-      // `new Map()` of `other` is not followed, the walk of `Set` follows it again.
+      // Through an alias the `Date` walk has two frames, which pop `value` and `D`. Within one `Map` walk the second
+      // `new Map()` of `other` isn't followed, and the `Set` walk follows it again.
       "prefer-svelte-reactivity through an alias, and one global after another",
       { "svelte/prefer-svelte-reactivity": "error" },
       '<script>\n  const D = Date;\n  let value = new D();\n  value.setDate(1);\n  value = new Map();\n  value.set("x", 1);\n  let other = new Map();\n  other.set(1, 2);\n  other = new Map();\n  other.set(1, 2);\n  other = new Set();\n  other.add(1);\n</script>\n',
@@ -7393,7 +7413,8 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // It runs where `semver.satisfies(VERSION, ">=5.25.0")`, which a version that is none, as with an empty prerelease, does not.
+  // It runs where `semver.satisfies(VERSION, ">=5.25.0")`, which an invalid version, like one with an empty prerelease,
+  // doesn't satisfy.
   test.each([
     ["5.25.0", true],
     ["5.25.0+b-1", true],
@@ -7419,7 +7440,7 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // It runs under Svelte 3 and 4 only, where the plugin finds that, and on a script in TypeScript.
+  // It only runs under Svelte 3 and 4, where the plugin finds them, and on a TypeScript script.
   test.each([
     [
       "4.2.20",
@@ -7461,9 +7482,9 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // The rules read the variables as svelte-eslint-parser's scope manager has them: a store's `$x` is a reference of `x` that
-  // reads it, a second `$: x = ..` writes `x`, a prop is written where it is exported, also as a constant, and `{@const}` is
-  // no `const` of a script.
+  // The rules read the variables as svelte-eslint-parser's scope manager has them: a store's `$x` is a reference that
+  // reads `x`, a second `$: x = ..` writes `x`, a prop is written where it's exported, also as a constant, and
+  // `{@const}` isn't a script `const`.
   test.each([
     [
       "$x of a store is reassigned",
@@ -7483,7 +7504,7 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
       "<script>\nlet el;\nfunction clear() { $el.remove(); }\n</script>\n<div bind:this={$el} />",
       "a.svelte: 3:20 svelte/no-dom-manipulating Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.",
     ],
-    // The body of a snippet at the top comes after the rest of the template, and each `$x` but the first of them counts twice.
+    // A top-level snippet's body comes after the rest of the template, and each `$x` except the first one counts twice.
     [
       "$x of a store is the element, in a snippet",
       { "svelte/no-dom-manipulating": "error" },
@@ -7536,7 +7557,7 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // Each variable that `$:` declares is found by its assignment, not among all of them for each statement.
+  // Each variable that `$:` declares is looked up by its assignment, not by scanning all of them for each statement.
   test(
     "lint many $: statements",
     async () => {
@@ -7552,12 +7573,13 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // The variables, definitions and references that a rule of a JavaScript plugin sees in svelte-eslint-parser's scope manager are
-  // what svelte-eslint-parser 1.9.0 has, recorded in oracle/svelte-scopes.expected.json: of stores, `$:`, props, `{@const}`,
-  // blocks, snippets, `let:`, classes, `arguments`, and of the components in oracle/svelte-scopes.witnesses.json. `probe/scopes`
-  // writes them as svelte-scopes.mjs does. The references that svelte-eslint-parser adds have no identifier in the tree. They do not say
-  // `svelteVirtualReference` here, which no rule of eslint-plugin-svelte reads, and are the only references whose identifier is
-  // not in the tree: those for the types of directives are not made.
+  // The variables, definitions and references a JavaScript plugin rule sees in svelte-eslint-parser's scope manager
+  // match svelte-eslint-parser 1.9.0's, recorded in oracle/svelte-scopes.expected.json: for stores, `$:`, props,
+  // `{@const}`, blocks, snippets, `let:`, classes, `arguments`, and the components in
+  // oracle/svelte-scopes.witnesses.json. `probe/scopes` writes them the way svelte-scopes.mjs does. The references
+  // svelte-eslint-parser adds have no identifier in the tree. They don't set `svelteVirtualReference` here, which no
+  // eslint-plugin-svelte rule reads, and they're the only references whose identifier isn't in the tree: the ones for
+  // directive types aren't created.
   test(
     "have the variables of svelte-eslint-parser's scope manager",
     async () => {
@@ -7590,7 +7612,8 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
       for (const { filePath, messages } of JSON.parse(result.raw)) {
         const name = filePath.replaceAll("\\", "/").split("/").at(-1);
         const probed = messages.find((it: { ruleId: string }) => it.ruleId === "probe/scopes");
-        // ESLint lints a component that is not read here as Svelte reads it, and its fake `Linter` runs no `Program` listener.
+        // ESLint lints a component that isn't read here the way Svelte reads it, and its fake `Linter` runs no
+        // `Program` listener.
         if (!probed) handedOff.push(name);
         else found[name] = scopeDifferences(JSON.parse(probed.message), scopesOfParser[name]);
       }
@@ -7603,8 +7626,9 @@ describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
   );
 });
 
-// A component linted with eslint-plugin-svelte's processor, as `processor: "svelte/svelte"` names it, `local/shout`, which only
-// ESLint runs, and `rules`. `aliases`: the plugin is `sv` too. `local`: more rules of `local`, as the properties of an object.
+// A component linted with eslint-plugin-svelte's processor, as `processor: "svelte/svelte"` names it, `local/shout`,
+// which only ESLint runs, and `rules`. With `aliases`, the plugin is also `sv`. `local` holds more `local` rules, as
+// object properties.
 function processed(
   text: string,
   rules: Record<string, unknown>,
@@ -7649,8 +7673,8 @@ function places(json: string) {
   return [...messages.map(it => line(it, false)), ...suppressedMessages.map(it => line(it, true))];
 }
 
-// The rules of eslint-plugin-svelte's tests of `svelte/comment-directive` and `settings.svelte.ignoreWarnings`, with
-// `no-restricted-syntax` in the place of `space-infix-ops`, which is about layout and does not run here.
+// The rules from eslint-plugin-svelte's tests of `svelte/comment-directive` and `settings.svelte.ignoreWarnings`, with
+// `no-restricted-syntax` replacing `space-infix-ops`, which is about layout and doesn't run here.
 const commentDirective = {
   "no-undef": "error",
   "no-restricted-syntax": ["error", "BinaryExpression"],
@@ -7671,9 +7695,9 @@ const ignoring = {
   "svelte/system": "error",
 };
 
-// What ESLint 10 with svelte-eslint-parser 1.9.0 and eslint-plugin-svelte 3.23.1 reports on each, or what `--fix` makes of it.
-// The first 32 are the plugin's own tests of the processor.
-describe.concurrent("the processor of eslint-plugin-svelte here", () => {
+// What ESLint 10 with svelte-eslint-parser 1.9.0 and eslint-plugin-svelte 3.23.1 reports on each, or the `--fix`
+// output. The first 32 are the plugin's own processor tests.
+describe.concurrent("eslint-plugin-svelte's native processor", () => {
   test.each([
     [
       "disable all rules if <!-- eslint-disable -->",
@@ -8385,8 +8409,8 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
       ],
     ],
     [
-      // Behind a comma the name is where the directive ends, and as long as it is in UTF-16 code units from there: into the
-      // middle of a character beyond the BMP.
+      // After a comma the name starts where the directive ends, and is as long as the name in UTF-16 code units from
+      // there, which can end in the middle of a character beyond the BMP.
       "unused directives that name rules behind a comma, beyond ASCII",
       `<!-- eslint-disable ,é -->
 <!-- eslint-disable ,😀 -->
@@ -8399,7 +8423,7 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
       ],
     ],
     [
-      // The processor sees what a comment of the script suppresses, and removes it: the HTML comment is used.
+      // The processor sees what a script comment suppresses, and removes it, so the HTML comment is used.
       "an HTML comment disables what a comment of the script suppresses",
       `<script>/* eslint-disable no-undef -- script */</script>
 <!-- eslint-disable-next-line no-undef -->
@@ -8431,7 +8455,7 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // ESLint makes the rule, and `new RegExp` throws.
+  // ESLint creates the rule, and `new RegExp` throws.
   test.each([
     ["/(/", "Invalid regular expression: /(/: Unterminated group"],
     ["/a/gg", "Invalid flags supplied to RegExp constructor 'gg'"],
@@ -8447,11 +8471,11 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `import/no-cycle` asks about the other files, and the component is linted again once all are: the rules about modules run
-  // again, and so do those that leave the processor what disables messages, which sees all that is reported, as in one run,
-  // also what it has removed the first time.
+  // `import/no-cycle` asks about the other files, and the component is linted again once they're all linted: the module
+  // rules run again, and so do the rules that leave the processor the directives that disable messages, so it sees all
+  // reports as in one run, including what it removed the first time.
   test(
-    "removes what a rule about modules reports when the file is linted again",
+    "removes a module rule's reports when the file is linted again",
     async () => {
       const text = `<!-- eslint-disable-next-line import/named -->
 <script>import {missing} from "./dep.js";</script>
@@ -8486,9 +8510,10 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A fix makes `generics` that only typescript-eslint takes, so ESLint lints the component, also when it is linted again.
+  // A fix produces `generics` that only typescript-eslint accepts, so ESLint lints the component, also when it's linted
+  // again.
   test(
-    "hands a component to ESLint when it is linted again for a rule about modules, as the first time",
+    "passes a component to ESLint when it's linted again for a module rule, like the first time",
     async () => {
       const text = '<script lang="ts" generics="T">import {ok} from "./dep.js";</script>\n';
       const files = {
@@ -8528,9 +8553,9 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // ESLint reports `import/named` on entering the import and `no-restricted-syntax` on entering its specifier, whatever the order
-  // of the rules: the processor sees them in that order, also when the file is linted again for the rules about modules, and a
-  // pattern with the `g` flag tests each id from where it matched the one before.
+  // ESLint reports `import/named` on entering the import and `no-restricted-syntax` on entering its specifier, whatever
+  // the rule order. The processor sees them in that order, also when the file is linted again for the module rules, and
+  // a pattern with the `g` flag tests each id from where it matched the previous one.
   const missingNamed = "1:17-1:24 2 import/named missing not found in './dep.js'";
   const restrictedSpecifier = "1:17-1:24 2 no-restricted-syntax Restricted.";
   test.each<[boolean, string, string[]]>([
@@ -8571,9 +8596,9 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // A pattern with the `g` flag tests each id from its `lastIndex`, which is in UTF-16 code units, as the last match left it.
+  // A pattern with the `g` flag tests each id from its `lastIndex`, in UTF-16 code units, where the last match left it.
   test(
-    "tests ids from where the last match of a pattern of ignoreWarnings ends, in UTF-16 code units",
+    "tests ids from where the last match of an ignoreWarnings pattern ends, in UTF-16 code units",
     async () => {
       const reports = 'create: ({ report }) => ({ Line: () => report({ line: 1, message: "Reported." }) })';
       const rules = { "svelte/system": "error", "local/é": "error", "local/aé": "error" };
@@ -8585,8 +8610,8 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // Without the `u` flag `.` matches each half of 😀, so the id has 8 code units and each of 8 tests matches. With the flag 😀
-  // is one character, and the eighth test starts at the end.
+  // Without the `u` flag `.` matches each half of 😀, so the id has 8 code units and each of 8 tests matches. With the
+  // flag 😀 is one character, and the eighth test starts at the end.
   test.each([
     ["g", []],
     ["gy", []],
@@ -8606,7 +8631,7 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
   );
 
   test(
-    "runs in place of the package's, also where ESLint runs a rule of the component",
+    "runs in place of the package's, even where ESLint runs one of the component's rules",
     async () => {
       const text = "<!-- eslint-disable-next-line local/shout -->\n<p>LOUD</p>\n";
       const rules = { "local/shout": "error", "svelte/comment-directive": "error", "svelte/system": "error" };
@@ -8618,9 +8643,9 @@ describe.concurrent("the processor of eslint-plugin-svelte here", () => {
   );
 });
 
-// A project with types, as a configuration with `parserOptions.project` has it for the rules of eslint-plugin-svelte that read
-// them: a `tsconfig.json` that includes the components, the types of `svelte/store` and of SvelteKit's modules, and SvelteKit
-// itself in `package.json`, for the rule about navigation. The rules of the package throw where ESLint runs them.
+// A typed project, as a config with `parserOptions.project` provides it for the eslint-plugin-svelte rules that read
+// types: a `tsconfig.json` that includes the components, the types of `svelte/store` and SvelteKit's modules, and
+// SvelteKit itself in `package.json`, for the navigation rule. The package's rules throw if ESLint runs them.
 const typedProject = {
   ...svelteParser,
   ...typescriptParser,
@@ -8653,7 +8678,8 @@ const typedProject = {
   }),
 };
 
-// `files` in `typedProject`, linted with `rules` of eslint-plugin-svelte: with types where `project` names the `tsconfig.json`.
+// `files` in `typedProject`, linted with eslint-plugin-svelte's `rules`, with types if `project` names the
+// `tsconfig.json`.
 function typed(files: Record<string, string>, rules: Record<string, unknown>, project = '"./tsconfig.json"') {
   return {
     ...typedProject,
@@ -8671,8 +8697,8 @@ function typed(files: Record<string, string>, rules: Record<string, unknown>, pr
   };
 }
 
-// Stores as values: of `svelte/store`, a prop, in an `{#each}`, what an `{#await}` resolves to, what `{#if}` narrows, and two
-// objects that only look like stores, whose `subscribe` takes one function or no functions.
+// Stores as values: from `svelte/store`, a prop, in an `{#each}`, what an `{#await}` resolves to, what `{#if}` narrows,
+// and two objects that only look like stores, whose `subscribe` takes one function or none.
 const stores = `<script lang="ts">
   import { writable, type Readable } from "svelte/store";
   const root = writable(1);
@@ -8701,9 +8727,9 @@ const navigation = `<script lang="ts">
 
 const storeRule = { "svelte/require-store-reactive-access": "error" };
 
-describe.concurrent("the rules of eslint-plugin-svelte that use types here", () => {
+describe.concurrent("eslint-plugin-svelte's native type-aware rules", () => {
   test(
-    "find stores by their types, in the scripts and in the markup, where the configuration makes a program",
+    "find stores by their types, in the scripts and in the markup, when the config creates a program",
     async () => {
       const result = await lint(typed({ "a.svelte": stores }, storeRule), ["-f", "json"], []);
       expect(summary(result.raw)).toMatchInlineSnapshot(`
@@ -8718,8 +8744,8 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
     timeout,
   );
 
-  // typescript-eslint's program of `project` throws where TypeScript cannot parse the configuration, not where the options do
-  // not agree. The project service opens the file in either. ESLint lints the component where it throws.
+  // typescript-eslint's `project` program throws when TypeScript can't parse the config, not when the options disagree.
+  // The project service opens the file in either case. ESLint lints the component where it throws.
   test.each([
     ["project", { allowImportingTsExtensions: true }, true],
     ["project", { notAnOption: true }, false],
@@ -8748,8 +8774,9 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
     timeout,
   );
 
-  // typescript-eslint's project service throws for a file that `allowDefaultProject` names and the project includes, and gives
-  // one that no project includes the default project. ESLint lints the component in both cases. `*.js` names no component.
+  // typescript-eslint's project service throws for a file that `allowDefaultProject` matches and the project includes,
+  // and gives a file no project includes the default project. ESLint lints the component in both cases. `*.js` matches
+  // no component.
   test.each([
     [["a.svelte"], "a.svelte", false],
     [["other/*.svelte"], "other/c.svelte", false],
@@ -8776,7 +8803,7 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 
   test(
-    "find only the stores of svelte/store without a program",
+    "only find svelte/store's stores without a program",
     async () => {
       const result = await lint(typed({ "a.svelte": stores }, storeRule, "undefined"), ["-f", "json"], []);
       expect(summary(result.raw)).toMatchInlineSnapshot(`
@@ -8811,7 +8838,7 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
     timeout,
   );
 
-  // The parser makes `a + b + c` without recursion, and declares any number of constants that name each other.
+  // The parser builds `a + b + c` without recursion, and declares any number of constants that name each other.
   test(
     "svelte/no-navigation-without-resolve on deeply nested links",
     async () => {
@@ -8829,7 +8856,7 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 
   test(
-    "report in the places of the component, which has the markup before the script and characters beyond ASCII",
+    "report component positions, with the markup before the script and characters beyond ASCII",
     async () => {
       const text = `<p title="é">ünïcode {count}</p>
 <script lang="ts">
@@ -8851,7 +8878,7 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 
   test(
-    "say the same of components however many are linted, in which order, on how many threads",
+    "report the same for components regardless of how many are linted, in which order, or on how many threads",
     async () => {
       const files = typed(
         { "a.svelte": stores, "b.svelte": navigation },
@@ -8872,7 +8899,7 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 
   test(
-    "fix in as many passes as it takes, with the types of what each pass has made",
+    "fix in as many passes as it takes, with the types of each pass's output",
     async () => {
       const text = `<script lang="ts">
   import { writable } from "svelte/store";
@@ -8898,11 +8925,11 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 
   test(
-    "leave ESLint a residual without types where its rules read none",
+    "leave ESLint an untyped residual when its rules read no types",
     async () => {
       const files = typed({ "a.svelte": stores }, { ...storeRule, "svelte/sort-attributes": "error" });
-      // A `Linter` that finds the configuration of the file, as ESLint's, and a parser that makes a program where it is asked to,
-      // as typescript-eslint's does.
+      // A `Linter` that finds the file's config, like ESLint's, and a parser that creates a program when asked to, like
+      // typescript-eslint's.
       files["node_modules/eslint/lib/config/flat-config-array.js"] = `
         exports.FlatConfigArray = class extends Array {
           constructor(configs) {
@@ -8957,21 +8984,21 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 
   test(
-    "leave them to ESLint where TypeScript cannot read the configuration, as typescript-eslint throws there",
+    "leave them to ESLint when TypeScript can't read the config, because typescript-eslint throws there",
     async () => {
       const files = typed({ "a.svelte": stores }, storeRule);
       files["tsconfig.json"] = JSON.stringify({ extends: "./missing.json", include: ["*.svelte"] });
       const result = await lint(files, ["-f", "json"]);
-      // ESLint parses the component, here with a parser that throws, to run the rule with types.
+      // ESLint parses the component, here with a throwing parser, to run the rule with types.
       expect(result.stderr).toContain("error: parsed in JavaScript");
       expect(result.exitCode).toBe(2);
     },
     timeout,
   );
 
-  // What ESLint reports of the rule there, a comment of the component disables, as it disables the rule here.
+  // A comment in the component disables ESLint's reports for the rule there, as it disables the native rule.
   test(
-    "leave them to ESLint under the comments of the component",
+    "leave them to ESLint under the component's comments",
     async () => {
       const text =
         '<script lang="ts">\n  import { writable } from "svelte/store";\n  const store = writable(0);\n  // eslint-disable-next-line svelte/require-store-reactive-access\n  console.log(store + 1);\n</script>\n';
@@ -9026,9 +9053,9 @@ describe.concurrent("the rules of eslint-plugin-svelte that use types here", () 
   );
 });
 
-// Components whose props are typed, and what eslint-plugin-svelte 3.23.1 with TypeScript 6.0.3 reports for them: the properties in
-// the order in which TypeScript 6 inserts them (bases in the order of `extends`, a spread's right operand first), one report per
-// printed type of a nested property, and what the types of the imports declare only with `checkImportedTypes`.
+// Components with typed props, and what eslint-plugin-svelte 3.23.1 with TypeScript 6.0.3 reports for them: the
+// properties in TypeScript 6's insertion order (bases in `extends` order, a spread's right operand first), one report
+// per printed type of a nested property, and what the imports' types declare, only with `checkImportedTypes`.
 const propsOf = {
   "heritage.svelte": `<script lang="ts">
   interface Named { zName: string; aName: string }
@@ -9053,7 +9080,7 @@ const propsOf = {
 </script>
 {used.used}`,
   "types.ts": "export interface Imported { zImported: string; aImported: boolean }\n",
-  // Both nested types print as `{ used: number; missing: number; }`: only the first, that of `right`, is checked.
+  // Both nested types print as `{ used: number; missing: number; }`, so only the first, `right`'s, is checked.
   "spread.svelte": `<script lang="ts">
  const base = { left: { used: 1, missing: 2 } };
  const both = { ...base, right: { used: 3, missing: 4 } };
@@ -9074,8 +9101,8 @@ const propsOf = {
 
 const unusedProps = (options: object = {}) => ({ "svelte/no-unused-props": ["error", options] });
 
-// Where Bun differs from TypeScript 6 in the components of oracle/types-order/, as [what TypeScript 6 has, what Bun has]: the
-// keys of a mapped type over a union come in the order of the union, `{[K in "z" | "a" | "m"]: number}` and `as Uppercase<K>`.
+// Where Bun differs from TypeScript 6 in the components of oracle/types-order/, as [TypeScript 6's, Bun's]: the keys of
+// a mapped type over a union come in union order, `{[K in "z" | "a" | "m"]: number}` and `as Uppercase<K>`.
 const unionOrder: Record<string, [string, string][]> = {
   "main.svelte": [
     ["3:7 'z' in 'mapped' is an unused property.", "3:7 'a' in 'mapped' is an unused property."],
@@ -9086,7 +9113,7 @@ const unionOrder: Record<string, [string, string][]> = {
   ],
 };
 
-describe.concurrent("svelte/no-unused-props here", () => {
+describe.concurrent("native svelte/no-unused-props", () => {
   test.each([
     ["ignoreTypePatterns", "batch"],
     ["ignorePropertyPatterns", "batch"],
@@ -9123,7 +9150,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   test.each(["ignoreTypePatterns", "ignorePropertyPatterns"])(
-    "do not compile %s without types",
+    "doesn't compile %s without types",
     async option => {
       const files = typed({ "a.svelte": propsOf["spread.svelte"] }, unusedProps({ [option]: ["/[/"] }), "undefined");
       const result = await lint(files, ["-f", "json"], []);
@@ -9134,7 +9161,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   test(
-    "keep type-query paths distinct from runtime member accesses",
+    "keeps type-query paths distinct from runtime member accesses",
     async () => {
       const files = {
         "plain.svelte": `<script lang="ts">
@@ -9174,7 +9201,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   test(
-    "report the props in the order of TypeScript 6",
+    "reports the props in TypeScript 6's order",
     async () => {
       const result = await lint(typed(propsOf, unusedProps()), ["-f", "json"]);
       expect(summary(result.raw)).toMatchInlineSnapshot(`
@@ -9209,10 +9236,10 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   // What eslint-plugin-svelte 3.23.1 with TypeScript 6.0.3 reports for the components of oracle/types-order/ (see
-  // oracle/types-order.mjs). TypeScript 6 orders the constituents of a union as it happened to create the types, and Bun keeps
-  // them sorted: where that shows, `unionOrder` has the messages of TypeScript 6 and those here.
+  // oracle/types-order.mjs). TypeScript 6 orders a union's constituents in whatever order it created the types, and Bun
+  // keeps them sorted. Where that shows, `unionOrder` has TypeScript 6's messages and Bun's.
   test(
-    "report the properties of types in the order of TypeScript 6, and print them as it prints them",
+    "reports type properties in TypeScript 6's order, and prints them as it prints them",
     async () => {
       const files = typed(typesOrderFiles(), unusedProps({ checkImportedTypes: true }));
       const result = await lint(files, ["-f", "json", ...typesOrderLinted]);
@@ -9220,7 +9247,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
       for (const { filePath, messages } of JSON.parse(result.raw)) {
         found[filePath.replaceAll("\\", "/").split("/").at(-1)] = messages.map(typesOrderShown);
       }
-      // What TypeScript 6 reports, with what Bun reports in the places of `unionOrder`.
+      // What TypeScript 6 reports, with Bun's reports in place of `unionOrder`'s.
       const expected = Object.fromEntries(
         Object.entries(typesOrderExpected.files).map(([name, messages]) => {
           const here = new Map(unionOrder[name] ?? []);
@@ -9233,9 +9260,10 @@ describe.concurrent("svelte/no-unused-props here", () => {
     timeout,
   );
 
-  // Each interface extends both of the level below, so the bases reach the first two by 2^40 paths. Each is checked once.
+  // Each interface extends both interfaces of the level below, so the bases reach the first two by 2^40 paths. Each is
+  // checked once.
   test(
-    "check heritage that many bases share once",
+    "checks heritage that many bases share once",
     async () => {
       let interfaces = "  interface A0 { z: number; a: number }\n  interface B0 { z: number; a: number }\n";
       for (let i = 1; i <= 40; i++) {
@@ -9253,7 +9281,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   test(
-    "report nothing without types",
+    "reports nothing without types",
     async () => {
       const result = await lint(typed(propsOf, unusedProps(), "undefined"), ["-f", "json"], []);
       expect(summary(result.raw)).toBe("");
@@ -9263,7 +9291,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   test(
-    "check what imported types declare with checkImportedTypes",
+    "checks what imported types declare with checkImportedTypes",
     async () => {
       const files = typed(propsOf, unusedProps({ checkImportedTypes: true }));
       const result = await lint(files, ["-f", "json", "imported.svelte"], []);
@@ -9284,12 +9312,13 @@ describe.concurrent("svelte/no-unused-props here", () => {
     timeout,
   );
 
-  // What TypeScript 6.0.3 prints for these types (`typeChecker.typeToString`), which eslint-plugin-svelte 3.23.1 matches
-  // `ignoreTypePatterns` against: a pattern of all of the text ignores the type only where Bun prints it the same.
+  // What TypeScript 6.0.3 prints for these types (`typeChecker.typeToString`), which eslint-plugin-svelte 3.23.1
+  // matches `ignoreTypePatterns` against: a pattern of the whole text only ignores the type if Bun prints it the same
+  // way.
   test.each([
     ["heritage.svelte", "Item", ""],
     ["intersection.svelte", "Colors & Sizes", ""],
-    // TypeScript 6 has `"zPick" | "aPick"`, in the order in which it created the types: Bun keeps a union sorted.
+    // TypeScript 6 has `"zPick" | "aPick"`, in the order it created the types. Bun keeps a union sorted.
     ["imported.svelte", 'Local & Imported & Pick<{ zPick: boolean; aPick: number; }, "aPick" | "zPick">', ""],
     ["spread.svelte", "{ right: { used: number; missing: number; }; left: { used: number; missing: number; }; }", ""],
     [
@@ -9321,10 +9350,10 @@ describe.concurrent("svelte/no-unused-props here", () => {
     timeout,
   );
 
-  // TypeScript 6 has the keys of `Pick` in the order in which it happened to create the types of their union, here `mKey`
-  // before `zKey`. Bun has the union in its own order.
+  // TypeScript 6 has the keys of `Pick` in whatever order it created the types of their union, here `mKey` before
+  // `zKey`. Bun keeps the union in its own order.
   test(
-    "keep its own order for the members of a union",
+    "keeps its own order for a union's members",
     async () => {
       const text = `<script lang="ts">
   type Keys = "mKey" | "zKey";
@@ -9343,9 +9372,9 @@ describe.concurrent("svelte/no-unused-props here", () => {
     timeout,
   );
 
-  // eslint-plugin-svelte counts a key that is a string only where its value is a plain name, without a default.
+  // eslint-plugin-svelte only counts a string key if its value is a plain name without a default.
   test(
-    "count the keys of the destructuring as upstream does",
+    "counts the destructuring's keys like upstream does",
     async () => {
       const text = `<script lang="ts">
   interface Props { "aria-label"?: string; "data-id": string; ["computed"]: number; title: string; zLast: boolean }
@@ -9364,7 +9393,7 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 
   test(
-    "say the same of components however many are linted, in which order, on how many threads",
+    "reports the same for components regardless of how many are linted, in which order, or on how many threads",
     async () => {
       const files = typed(propsOf, unusedProps());
       const names = Object.keys(propsOf).filter(it => it.endsWith(".svelte"));
@@ -9382,9 +9411,9 @@ describe.concurrent("svelte/no-unused-props here", () => {
   );
 });
 
-// What svelte-eslint-parser's program of a component says that the program of the scripts alone cannot: the types that it
-// gives to handlers, to the values of components' attributes and to what `let:` declares, `$derived` in a function of its own,
-// JSDoc in a component of JavaScript. The types of Svelte as far as those use them. What is expected is what ESLint with
+// What svelte-eslint-parser's component program knows that the scripts' program alone doesn't: the types it gives to
+// handlers, to component attribute values and to `let:` declarations, `$derived` in a separate function, and JSDoc in a
+// JavaScript component. Svelte's types as far as those use them. The expected output is what ESLint with
 // svelte-eslint-parser 1.9.0, typescript-eslint 8.71.1 and Svelte 5.57 reports for the same components.
 const svelteTypes = {
   "node_modules/svelte/package.json": JSON.stringify({
@@ -9531,7 +9560,7 @@ const store = getStore();
     });
   });
 
-  test("does not admit an excluded JavaScript component", async () => {
+  test("doesn't admit an excluded JavaScript component", async () => {
     const files = typed(
       {
         "a.svelte": component,
@@ -9557,7 +9586,7 @@ const imports = `import { writable, readable, derived, type Readable } from "sve
 const script = (code: string, markup: string, lang = ' lang="ts"') =>
   `<script${lang}>\n${code}\n</script>\n${markup}\n`;
 
-describe.concurrent("the program of types of a component, as svelte-eslint-parser makes it", () => {
+describe.concurrent("a component's typed program, as svelte-eslint-parser builds it", () => {
   test.each([
     [
       "onchange of a <select>",
@@ -9623,9 +9652,10 @@ describe.concurrent("the program of types of a component, as svelte-eslint-parse
     timeout,
   );
 
-  // An import of a component resolves to `*.svelte` of the ambient declarations, whether the component is linted too or not.
+  // An import of a component resolves to the ambient declarations' `*.svelte`, whether the component is linted too or
+  // not.
   test(
-    "says the same of a component that imports another, with or without it",
+    "reports the same for a component that imports another, with or without it",
     async () => {
       const files = typed(
         {
@@ -9645,8 +9675,8 @@ describe.concurrent("the program of types of a component, as svelte-eslint-parse
     timeout,
   );
 
-  // typescript-eslint throws for a component that no project of `project` has among its root files, and that the project
-  // service does not find. ESLint lints it, which says so; the fake parser here throws.
+  // typescript-eslint throws for a component that no `project` project has among its root files and that the project
+  // service doesn't find. ESLint lints it and says so, and the fake parser here throws.
   test.each([
     ["project", '"./tsconfig.json"'],
     ["projectService", "undefined, projectService: true"],
@@ -9666,9 +9696,9 @@ describe.concurrent("the program of types of a component, as svelte-eslint-parse
   );
 });
 
-// A plugin whose rules read the tree of svelte-eslint-parser, its scopes and its tokens. On a component that is linted here they
-// run in the plugin host on what Bun makes of the component: the fake parser throws if anything parses it in JavaScript. What is
-// expected is what ESLint 10 with svelte-eslint-parser 1.9 reports.
+// A plugin whose rules read svelte-eslint-parser's tree, scopes and tokens. On a natively linted component they run in
+// the plugin host on what Bun builds from the component, and the fake parser throws if anything parses it in
+// JavaScript. The expected output is what ESLint 10 with svelte-eslint-parser 1.9 reports.
 const readsComponents = `{
     rules: {
       label: {
@@ -9731,11 +9761,11 @@ function hosted(rules: Record<string, unknown>) {
   };
 }
 
-describe.concurrent("the rules of plugins on a component that is linted here", () => {
+describe.concurrent("plugin rules on a natively linted component", () => {
   const rules = { "local/label": "error", "local/scope": "error" };
 
   test(
-    "run in the host, on the nodes, scopes and tokens of svelte-eslint-parser, where the component has them",
+    "run in the host, on svelte-eslint-parser's nodes, scopes and tokens where the component has them",
     async () => {
       const result = await lint(hosted(rules), ["-f", "json"]);
       expect(summary(result.raw)).toMatchInlineSnapshot(`
@@ -9923,8 +9953,8 @@ describe.concurrent("hosted component contracts", () => {
     timeout,
   );
 
-  // ESLint checks what `create` returned and reads the listeners outside of what it says of a rule, so it names none. What is
-  // expected is what ESLint 10.11.0 says.
+  // ESLint checks what `create` returned and reads the listeners outside of its per-rule error reporting, so it names
+  // no rule. The expected output is what ESLint 10.11.0 says.
   test.each([
     ["whose keys throw", `new Proxy({}, { ownKeys() { throw new Error("keys failure"); } })`, "keys failure"],
     [
@@ -10172,9 +10202,9 @@ describe.concurrent("component service refusals", () => {
     };
   }
 
-  // ESLint makes a program of the component that it is handed where the configuration asks for one.
+  // ESLint creates a program for a component it receives if the config asks for one.
   test.each(["create", "Program"] as const)(
-    "a component whose rule in %s can be refused with a program of types is linted",
+    "a component whose rule in %s can be rejected with a typed program is linted",
     async when => {
       const files = fixture(when);
       files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
@@ -10188,10 +10218,10 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // Where the configuration makes programs, ESLint makes one of each component that it is handed, on the lanes only. Each time
-  // the parser is asked for a program, it marks the engine.
+  // If the config creates programs, ESLint creates one for each component it receives, on the lanes only. Each time the
+  // parser is asked for a program, it records the engine.
   test.each(["create", "Program"] as const)(
-    "components whose rule in %s can be refused are linted on the typed lanes",
+    "components whose rule in %s can be rejected are linted on the typed lanes",
     async when => {
       const files: Record<string, string> = fixture(when);
       files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
@@ -10209,7 +10239,7 @@ describe.concurrent("component service refusals", () => {
           },
         };`;
       files["programs.txt"] = "";
-      // Large enough that they would pay for more engines than one.
+      // Large enough to be worth more than one engine.
       const names = Array.from({ length: 32 }, (_, i) => `${i}.svelte`);
       for (const name of names) files[name] = `<p/><!--${Buffer.alloc(200_000, "x")}-->\n`;
       const result = await lint(files, ["-f", "json", "--threads", "4", ...names], ["programs.txt"], lanes(2));
@@ -10222,7 +10252,7 @@ describe.concurrent("component service refusals", () => {
   );
 
   test.each(["create", "Program"] as const)(
-    "a refusal in %s preserves the rule on later JS, TS and component files",
+    "a rejection in %s preserves the rule on later JS, TS and component files",
     async when => {
       // Heavy files (>262144 bytes) share one keeper, largest first, without needing a large AST.
       const files = {
@@ -10246,11 +10276,11 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // Where a rule asks for services, ESLint runs it and every other rule of a plugin, and only on the components where it asks, in
-  // whatever order and on whatever thread the components are linted. Each rule says where it ran: its `Program` listener runs in
-  // the host, `Line` in ESLint.
+  // If a rule asks for services, ESLint runs it and every other plugin rule, only on the components where it asks, in
+  // whatever order and on whatever thread the components are linted. Each rule records where it ran: its `Program`
+  // listener runs in the host, `Line` in ESLint.
   test(
-    "a rule refused on a component has ESLint run the rules of plugins on that component alone",
+    "a rule rejected on a component makes ESLint run plugin rules on that component alone",
     async () => {
       const files = {
         ...fixture("create"),
@@ -10291,10 +10321,10 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // A processor of a plugin that is not eslint-plugin-svelte gets the component, whose `sv/late` only ESLint runs. So it runs
-  // `local/seen` too, whose services the host does not have, and the processor gets what both report there.
+  // A processor from a plugin other than eslint-plugin-svelte gets the component, whose `sv/late` only ESLint runs. So
+  // ESLint runs `local/seen` too, whose services the host lacks, and the processor gets both rules' reports there.
   test(
-    "a rule that asks for services on a component that a processor gets runs in ESLint, under the processor",
+    "a rule that asks for services on a component a processor receives runs in ESLint, under the processor",
     async () => {
       const files = {
         ...fixture("create"),
@@ -10331,11 +10361,11 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // `sv/late` only ESLint runs, so it runs `local/seen` too, which the host could not run without the services it asks for. Each
-  // runs once, and so does the processor of a plugin that is not eslint-plugin-svelte, for each time that a fix has the component
-  // linted again. What is expected is what ESLint 10.11.0 does with the same rules and processor.
+  // `sv/late` only ESLint runs, so it runs `local/seen` too, which the host couldn't run without the services it asks
+  // for. Each runs once, and so does the processor from a plugin other than eslint-plugin-svelte, for each time a fix
+  // has the component linted again. The expected output is what ESLint 10.11.0 does with the same rules and processor.
   test.each([false, true])(
-    "a rule that asks for services beside one that only ESLint runs runs once, under the processor (--fix: %p)",
+    "a rule that asks for services alongside one that only ESLint runs runs once, under the processor (--fix: %p)",
     async fix => {
       const files = {
         ...fixture("create"),
@@ -10389,10 +10419,11 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // A processor of a plugin that is not eslint-plugin-svelte gets every component, also one on which ESLint runs no rule:
-  // `local/plain` runs in the host, `sv/no-at-html-tags` here. Where `local/plain` asks for services that the host does not have,
-  // ESLint runs it on what the processor found, which the processor gets once all the same, and once more for each time that a
-  // fix has the component linted again. What is expected is what ESLint 10.11.0 does with the same rules and processor.
+  // A processor from a plugin other than eslint-plugin-svelte gets every component, including one on which ESLint runs
+  // no rule: `local/plain` runs in the host, `sv/no-at-html-tags` natively. If `local/plain` asks for services the host
+  // lacks, ESLint runs it on what the processor found, which the processor still gets once, and once more for each time
+  // a fix has the component linted again. The expected output is what ESLint 10.11.0 does with the same rules and
+  // processor.
   test.each([
     [false, false],
     [false, true],
@@ -10448,8 +10479,9 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // ESLint makes every rule of a component before it calls a listener. `svelte/resid` only ESLint runs, so it runs `local/hosted`
-  // too: in either order no listener runs before both are made. What is expected is what ESLint 10.11.0 does with the same rules.
+  // ESLint creates every rule for a component before it calls a listener. `svelte/resid` only ESLint runs, so it runs
+  // `local/hosted` too, and in either order no listener runs before both are created. The expected output is what
+  // ESLint 10.11.0 does with the same rules.
   test.each([
     [["svelte/resid", "local/hosted"], "create resid\ncreate hosted\nlisten resid\nlisten hosted\n"],
     [["local/hosted", "svelte/resid"], "create hosted\ncreate resid\nlisten hosted\nlisten resid\n"],
@@ -10485,10 +10517,10 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // ESLint makes `local/early` before `local/needs`, so on b.svelte it fails with what the first throws. That `local/needs` asked
-  // for services on a.svelte does not change that.
+  // ESLint creates `local/early` before `local/needs`, so on b.svelte it fails with the first one's error. That
+  // `local/needs` asked for services on a.svelte doesn't change that.
   test(
-    "a rule refused on one component does not fail before an earlier rule on the next",
+    "a rule rejected on one component doesn't fail before an earlier rule on the next",
     async () => {
       const files = {
         ...fixture("create"),
@@ -10615,10 +10647,10 @@ test.concurrent(
   timeout,
 );
 
-// Recorded with ESLint 10.11.0 and svelte-eslint-parser 1.9.0: the patterns of `let:`, which the program has only a copy of, have
-// the tokens of all of JavaScript.
+// Recorded with ESLint 10.11.0 and svelte-eslint-parser 1.9.0: the `let:` patterns, which the program only has a copy
+// of, have the tokens of all of JavaScript.
 test.concurrent(
-  "the tokens of a pattern of let: in a component",
+  "the tokens of a let: pattern in a component",
   async () => {
     const files = {
       ...svelteParser,

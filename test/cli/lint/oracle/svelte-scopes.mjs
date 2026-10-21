@@ -1,15 +1,16 @@
-// The variables of components as the scope manager of svelte-eslint-parser 1.9.0 has them. js-parsers.test.ts compares what a
-// rule of a JavaScript plugin sees of them in `bun lint` (`scopesOf` of its `sourceCode`) with svelte-scopes.expected.json, on
-// `cases` and on the components of svelte-scopes.witnesses.json. The expected file is what svelte-eslint-parser has, recorded by:
+// Components' variables as svelte-eslint-parser 1.9.0's scope manager has them. js-parsers.test.ts compares what a
+// JavaScript plugin rule sees of them in `bun lint` (its `sourceCode`'s `scopesOf`) with svelte-scopes.expected.json,
+// on `cases` and on the components in svelte-scopes.witnesses.json. The expected file is svelte-eslint-parser's output,
+// recorded by:
 //
 //   node test/cli/lint/oracle/svelte-scopes.mjs <a node_modules with svelte-eslint-parser 1.9.0, svelte 5 and @typescript-eslint/parser>
 //
-// A variable is `name@place`, where `place` is where its first definition is named, or for one without definitions where the
-// block of its scope starts, and `#n` for the n-th variable after the first with that key (the name of a class in its class).
-// What it has: its definitions `[type, name, node, parent]` and its references `[name, start, end, "r" | "w" | "rw"]`, in their
-// order. A node is `[type, start, end]` or `null`. Places are byte offsets of the file. Variables of the global scope that
-// nothing defines (globals, the library of TypeScript) are left out, and the references to identifiers that svelte-eslint-parser
-// makes up for the types of directives, which are not in its tree.
+// A variable is `name@place`, where `place` is where its first definition is named, or for one without definitions
+// where its scope's block starts, and `#n` for the n-th variable after the first with that key (a class's name inside
+// its class). Each has its definitions `[type, name, node, parent]` and its references `[name, start, end, "r" | "w" |
+// "rw"]`, in order. A node is `[type, start, end]` or `null`. Positions are byte offsets in the file. Global-scope
+// variables that nothing defines (globals, TypeScript's library) are left out, and so are the references to identifiers
+// that svelte-eslint-parser synthesizes for directive types, which aren't in its tree.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -17,7 +18,7 @@ import { createRequire } from "node:module";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 
-// Each a component, named for what it has.
+// Components, each named for what it contains.
 export const cases = {
   "stores.svelte":
     "<script>\nimport { writable } from 'svelte/store';\nconst count = writable(0);\nconst only = writable(0);\nlet el;\n$count = 1;\n$count += 1;\nconst a = $count;\nfunction f() { $count = 2; $only = 3; }\n</script>\n{$count}{a}<div bind:this={$el}></div><button on:click={f}>x</button>\n",
@@ -35,7 +36,7 @@ export const cases = {
     "<script lang=\"ts\" generics=\"T extends typeof el\">\nimport { writable } from 'svelte/store';\nimport Dialog from './Dialog.svelte';\nimport Avatar from './Avatar.svelte';\nconst el = writable(null);\n</script>\n<div><Avatar /><div><Avatar /></div></div>\n{#snippet row()}\n<Dialog.Root><Dialog.Title>{$el}</Dialog.Title></Dialog.Root>\n{/snippet}\n<Dialog.Root>\n<Dialog.Content><Dialog.Title onclick={() => $el.remove()} /></Dialog.Content>\n{#if el}<Dialog.Close />{/if}\n</Dialog.Root>\n<div bind:this={$el}></div>\n{@render row()}\n",
 };
 
-/** Byte offsets of the UTF-16 offsets of `text`. */
+/** The byte offsets for `text`'s UTF-16 offsets. */
 function bytesOf(text) {
   const offsets = new Uint32Array(text.length + 1);
   let bytes = 0;
@@ -69,7 +70,7 @@ function keyed(entries) {
  * prop that is written where it is exported. */
 export function scopesOf(parsed, text, hasBom, isVirtual = reference => reference.svelteVirtualReference) {
   const offsets = bytesOf(text);
-  // svelte-eslint-parser makes up types for directives, whose references are to identifiers that are not in its tree.
+  // svelte-eslint-parser synthesizes types for directives, whose references are to identifiers that aren't in its tree.
   const inTree = new Set();
   const walk = node => {
     if (!node || typeof node.type !== "string" || inTree.has(node)) return;
@@ -99,7 +100,7 @@ export function scopesOf(parsed, text, hasBom, isVirtual = reference => referenc
   return keyed(entries);
 }
 
-/** The differences of `actual` from `expected`, each `[key, what, actual, expected]`. */
+/** The differences between `actual` and `expected`, each `[key, what, actual, expected]`. */
 export function differences(actual, expected) {
   const out = [];
   for (const key of new Set([...Object.keys(actual), ...Object.keys(expected)])) {
@@ -114,7 +115,7 @@ export function differences(actual, expected) {
   return out;
 }
 
-/** svelte-eslint-parser's options, those of the test: TypeScript in every script. */
+/** svelte-eslint-parser's options for the test: TypeScript in every script. */
 export function parse(modules, text, filePath) {
   const require = createRequire(path.join(modules, "package.json"));
   const parser = require("svelte-eslint-parser");

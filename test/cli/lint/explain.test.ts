@@ -98,7 +98,7 @@ describe.concurrent("--rules -f json", () => {
       languages: [],
       package: null,
     });
-    // It reads types where the configuration makes a program, and runs without them.
+    // It reads types when the config creates a program, and runs without them.
     expect(rules.find(it => it.id === "svelte/require-store-reactive-access")).toMatchObject({
       type_aware: true,
       requires_types: false,
