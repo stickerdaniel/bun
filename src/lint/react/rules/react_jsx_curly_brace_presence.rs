@@ -28,7 +28,7 @@ const MISSING_CURLY: Message = Message::new("missingCurly", "Need to wrap this l
 const UNNECESSARY: Message = Message::new("", "Curly braces are unnecessary here.");
 const NECESSARY: Message = Message::new("", "Curly braces are required here.");
 
-/// Upstream's listener of the values and texts that want braces.
+/// Upstream's listener for the values and texts that need braces.
 const MISSING_CURLY_LISTENER: &str = "JSXAttribute > JSXElement, Literal, JSXText";
 
 /// The kind of string that's in braces, or could be.

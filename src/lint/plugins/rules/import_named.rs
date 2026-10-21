@@ -142,8 +142,8 @@ fn has_default_export(remote: Loaded) -> bool {
     remote.record.has_export_default || remote.exports(b"default")
 }
 
-/// Checks that the module `source` exports `name`, which is written at `at`. Upstream reports it from its listener of
-/// `listened`, the declaration and not the specifier.
+/// Checks that the module `source` exports `name`, which is written at `at`. Upstream reports it from its `listened`
+/// listener, the declaration's, not the specifier's.
 fn check<'a>(name: Name<'a>, at: Span, source: Name<'a>, name_use: NameUse, listened: Node<'a>, cx: &mut Cx<'a, Named>) {
     let file = cx.file();
     let Some(maps) = &cx.state.maps else {

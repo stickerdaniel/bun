@@ -11,7 +11,7 @@ const DUPLICATION: Message = Message::new(
     "This `{{keyText}}` directive is the same and duplicate directives in L{{lineNo}}.",
 );
 
-/// `getAttributeKeyText` of a `use:` directive: `use:name|modifier|..`.
+/// `getAttributeKeyText` for a `use:` directive: `use:name|modifier|..`.
 fn key_text(directive: SvelteNode<'_>) -> Vec<u8> {
     let mut text = [&b"use:"[..], directive.name()].concat();
     if let Some(key) = directive.child(Role::Key) {

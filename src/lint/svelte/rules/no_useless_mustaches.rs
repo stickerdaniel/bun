@@ -52,7 +52,7 @@ impl Rule for NoUselessMustaches {
             ),
             _ => return,
         };
-        // Only white space and comments are around the literal, which is a string.
+        // Only whitespace and comments surround the literal, which is a string.
         let around = [
             Span::new(node.span().start + 1, code.span().start),
             Span::new(code.span().end, node.span().end.saturating_sub(1)),
@@ -111,7 +111,7 @@ impl Rule for NoUselessMustaches {
     }
 }
 
-/// Whether `raw`, the text of a string literal, has an escape sequence that means more than the character after the `\`.
+/// True if `raw`, a string literal's text, has an escape sequence that means more than the character after the `\`.
 fn has_useful_escape(raw: &[u8]) -> bool {
     let mut rest = raw;
     while let Some(at) = strings::index_of_char_usize(rest, b'\\') {
@@ -124,7 +124,7 @@ fn has_useful_escape(raw: &[u8]) -> bool {
     false
 }
 
-/// `stripQuotes`: the text between the quotes or the backticks, if it has them.
+/// `stripQuotes`: the text between the quotes or backticks, if it has them.
 fn strip_quotes(text: &[u8]) -> Option<&[u8]> {
     let (&first, rest) = text.split_first()?;
     let inner = rest.strip_suffix(&[first])?;

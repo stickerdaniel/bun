@@ -25,8 +25,8 @@ impl Rule for NoShorthandStylePropertyOverrides {
         NoShorthandStylePropertyOverrides
     }
 
-    /// A shorthand after a longhand of it with the same vendor prefix, in a set of declarations before. The declarations of
-    /// one inline style are one set.
+    /// Reports a shorthand whose longhand, with the same vendor prefix, is in an earlier set of declarations. An inline
+    /// style's declarations form one set.
     fn svelte_node<'a>(&self, node: SvelteNode<'a>, cx: &mut Cx<'a, Self>) {
         let mut before: FxHashSet<&[u8]> = FxHashSet::default();
         for set in declaration_sets(node) {
@@ -65,7 +65,7 @@ fn vendor_prefix(prop: &[u8]) -> &[u8] {
     }
 }
 
-/// `SHORTHAND_PROPERTIES` of eslint-plugin-svelte (`utils/css-utils/resource.js`).
+/// eslint-plugin-svelte's `SHORTHAND_PROPERTIES` (`utils/css-utils/resource.js`).
 const SHORTHAND_PROPERTIES: &[(&[u8], &[&str])] = &[
     (b"margin", &["margin-top", "margin-bottom", "margin-left", "margin-right"]),
     (b"padding", &["padding-top", "padding-bottom", "padding-left", "padding-right"]),

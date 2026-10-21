@@ -26,7 +26,7 @@ impl Rule for NoUnknownStyleDirectiveProperty {
     const META: Meta =
         Meta::plugin(Plugin::Svelte, "no-unknown-style-directive-property", Kind::Problem).recommended();
     const ON: On = On::new().svelte_nodes(&[SvelteTag::StyleDirective]);
-    /// `ignoreProperties`, with the state of their patterns in this file.
+    /// `ignoreProperties`, with their patterns' state in this file.
     type State<'a> = IgnoreWarnings;
 
     fn new(options: &Options) -> Self {

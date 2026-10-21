@@ -18,12 +18,13 @@ impl Rule for NoDupeStyleProperties {
         NoDupeStyleProperties
     }
 
-    /// A property that a set of declarations before has, and that one before. The declarations of one inline style are one set.
+    /// Reports a property that an earlier set of declarations has, and that earlier declaration. An inline style's
+    /// declarations form one set.
     fn svelte_node<'a>(&self, node: SvelteNode<'a>, cx: &mut Cx<'a, Self>) {
         let sets = declaration_sets(node);
         let all: Vec<_> = sets.iter().flatten().collect();
         let mut is_reported = vec![false; all.len()];
-        // The last declaration of each property so far, by its place in `all`.
+        // The last declaration of each property so far, by its index in `all`.
         let mut before: FxHashMap<&[u8], usize> = FxHashMap::default();
         let mut at = 0;
         for set in &sets {

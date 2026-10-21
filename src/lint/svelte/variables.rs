@@ -2,8 +2,9 @@ use bun_lint::ast::svelte::variables::SvelteVariable;
 use bun_lint::ast::svelte::{Role, SvelteNode, SvelteTag};
 use bun_lint::prelude::*;
 
-/// `findVariable` of eslint-plugin-svelte (`ast-utils.ts`): what the identifier `e` names where it is written, and for `$x`
-/// that names nothing, what `x` names: svelte-eslint-parser has no variable of a store's `$x`.
+/// eslint-plugin-svelte's `findVariable` (`ast-utils.ts`): what the identifier `e` resolves to at its position, and for
+/// a `$x` that resolves to nothing, what `x` resolves to, because svelte-eslint-parser has no variable for a store's
+/// `$x`.
 pub(crate) fn find_variable<'a>(e: Expr<'a>) -> Option<SvelteVariable<'a>> {
     let (file, name) = (e.file(), e.as_ident()?);
     let scope = Node::Expr(e).scope();
@@ -14,8 +15,8 @@ pub(crate) fn find_variable<'a>(e: Expr<'a>) -> Option<SvelteVariable<'a>> {
     file.svelte_find_variable(scope, file.name_of(rest))
 }
 
-/// The node of `tag` of the component that has `e` as its code of `role`: `node.parent` of svelte-eslint-parser, where that
-/// is no node of the program.
+/// The component node of `tag` that has `e` as its code in `role`: svelte-eslint-parser's `node.parent`, where that
+/// isn't a program node.
 pub(crate) fn owner_as<'a>(e: Expr<'a>, tag: SvelteTag, role: Role) -> Option<SvelteNode<'a>> {
     let (owner, code) = e.file().svelte_owner(Node::Expr(e))?;
     let is_it = owner.tag() == tag

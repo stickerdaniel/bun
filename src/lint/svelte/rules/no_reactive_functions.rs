@@ -37,7 +37,8 @@ impl Rule for NoReactiveFunctions {
         let Some(reactive) = reactive_statement_of(assignment) else {
             return;
         };
-        // The suggestion calls `sourceCode.isSpaceBetweenTokens`, which ESLint 10 no longer has: ESLint throws as it reports.
+        // The suggestion calls `sourceCode.isSpaceBetweenTokens`, which ESLint 10 removed, so ESLint throws when it
+        // reports.
         if cx.language().eslint_major >= 10 {
             cx.throw(e, "TypeError", "source.isSpaceBetweenTokens is not a function");
             return;

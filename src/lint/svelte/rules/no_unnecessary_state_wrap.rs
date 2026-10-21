@@ -41,14 +41,14 @@ const REACTIVE_CLASSES: TraceMap<'static, ()> = TraceMap::new(&[(
     },
 )]);
 
-/// `$state(..)`: a call of the rune.
+/// `$state(..)`: a call to the rune.
 fn is_state_call(e: Expr<'_>) -> bool {
     e.as_call().is_some_and(|call| call.callee().is_ident("$state"))
 }
 
 impl NoUnnecessaryStateWrap {
-    /// `reportUnnecessaryStateWrap` of `target`, an argument of `state`, the call of `$state` that initializes a variable.
-    /// `at_the_end`: from the listener of `Program:exit`.
+    /// `reportUnnecessaryStateWrap` for `target`, an argument of `state`, the `$state` call that initializes a
+    /// variable. `at_the_end` is true when called from the `Program:exit` listener.
     fn report<'a>(&self, (state, target): (Expr<'a>, Expr<'a>), class: &'a [u8], at_the_end: bool, cx: &mut Cx<'a, Self>) {
         let Node::VarDecl(declarator) = state.parent() else {
             return;
@@ -58,7 +58,7 @@ impl NoUnnecessaryStateWrap {
             return;
         }
         let file = cx.file();
-        // `isReassigned`: a write of another identifier, also that of a prop, whose identifier is a copy.
+        // `isReassigned`: a write through another identifier, including a prop's, whose identifier is a copy.
         if self.allows_reassign
             && let Some(variable) = id.symbol().and_then(|it| file.svelte_variable_of(it))
             && variable.references().any(|it| it.is_write() && it.reference().is_none_or(|it| it.node() != Node::Pat(id)))
@@ -109,7 +109,7 @@ impl Rule for NoUnnecessaryStateWrap {
         }
     }
 
-    /// Upstream's listener of `Program:exit`.
+    /// Upstream's `Program:exit` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         if !file.mentions("svelte/reactivity") {

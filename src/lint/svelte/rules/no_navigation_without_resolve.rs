@@ -61,13 +61,13 @@ const NAVIGATION: TraceMap<'static, ()> = TraceMap::new(&[(
     },
 )]);
 
-/// `extractResolveReferences`: where the identifiers are that name `resolve` or `asset` of `$app/paths`, and the names of
-/// `resolve` that are read of the module.
+/// `extractResolveReferences`: the positions of the identifiers that name `$app/paths`' `resolve` or `asset`, and the
+/// names `resolve` is read under from the module.
 pub struct State {
     resolves: Vec<Span>,
 }
 
-/// What `isValueAllowed` allows besides what resolves.
+/// What `isValueAllowed` allows besides values that resolve.
 #[derive(Copy, Clone, Default)]
 struct Allows {
     absolute: bool,
@@ -76,20 +76,20 @@ struct Allows {
     nullish: bool,
 }
 
-/// A value of a link or the argument of a call: an expression, or the decoded text of an attribute (`SvelteLiteral.value`).
+/// A link's value or a call's argument: an expression, or an attribute's decoded text (`SvelteLiteral.value`).
 #[derive(Copy, Clone)]
 enum Value<'a, 't> {
     Expr(Expr<'a>),
     Text(&'t [u8]),
 }
 
-/// `value` of the `SvelteLiteral` that `literal` is: its text with the references of characters decoded.
+/// The `value` of the `SvelteLiteral` `literal`: its text with character references decoded.
 fn literal_value(literal: SvelteNode<'_>) -> std::borrow::Cow<'_, [u8]> {
     bun_lint::ast::svelte::decode_character_references(literal.text(), true)
 }
 
-/// What `findVariable` of eslint-plugin-svelte finds for an identifier, as far as this rule asks, in the context of one
-/// check (`FindVariableContext`): each identifier is looked up once, and the second time there is no variable.
+/// What eslint-plugin-svelte's `findVariable` finds for an identifier, as far as this rule needs, in the context of one
+/// check (`FindVariableContext`): each identifier is looked up once, and the second time there's no variable.
 struct Lookups<'a> {
     seen: rustc_hash::FxHashSet<Expr<'a>>,
 }
@@ -101,8 +101,8 @@ impl<'a> Lookups<'a> {
         }
     }
 
-    /// `None`: no variable. `Some(None)`: one whose first identifier is not the name of a `VariableDeclarator`. Else that
-    /// declarator.
+    /// `None` if there's no variable. `Some(None)` for one whose first identifier isn't a `VariableDeclarator`'s name.
+    /// Otherwise that declarator.
     fn declarator(&mut self, e: Expr<'a>) -> Option<Option<VarDecl<'a>>> {
         if !self.seen.insert(e) {
             return None;
@@ -131,14 +131,14 @@ impl<'a> Lookups<'a> {
     }
 }
 
-/// Whether `declarator` declares a name and nothing else, which is written at `span`.
+/// True if `declarator` declares only a name, written at `span`.
 fn is_named_by(declarator: VarDecl<'_>, span: Span) -> bool {
     let pat = declarator.pat();
     matches!(pat.kind(), PatKind::Ident(_)) && pat.span() == span
 }
 
-/// `findVariable` in the program that types are checked in, whose scopes are those of what is written: the innermost that
-/// declares the name, of what is written, or for `$x` that names nothing, `x`.
+/// `findVariable` in the type-checked program, whose scopes match the source text: the innermost source declaration of
+/// the name, or for a `$x` that resolves to nothing, of `x`.
 fn find_symbol<'a>(e: Expr<'a>) -> Option<Symbol<'a>> {
     let (file, name) = (e.file(), e.as_ident()?);
     let view = file.view();
@@ -165,7 +165,7 @@ fn is_absolute_url(text: &[u8]) -> bool {
     text.get(scheme.count()) == Some(&b':')
 }
 
-/// Whether `word` is one of what `text.split(/\s+/)` gives.
+/// True if `word` is one of the parts `text.split(/\s+/)` returns.
 fn has_word(text: &[u8], word: &[u8]) -> bool {
     let (mut at, mut start) = (0, 0);
     while at < text.len() {
@@ -183,7 +183,7 @@ fn has_word(text: &[u8], word: &[u8]) -> bool {
     &text[start..] == word
 }
 
-/// The value of a string literal.
+/// A string literal's value.
 fn string_of(e: Expr<'_>) -> Option<&[u8]> {
     match e.kind() {
         ExprKind::String(value) => Some(value.bytes()),
@@ -200,7 +200,7 @@ impl NoNavigationWithoutResolve {
         resolves: &[Span],
         allows: Allows,
     ) -> bool {
-        // What has to be allowed, in the order in which upstream looks at it: the next on top.
+        // The values still to allow, in the order upstream inspects them, the next one on top.
         let mut pending: SmallVec<[Value<'a, '_>; 4]> = smallvec![value];
         while let Some(value) = pending.pop() {
             if let Value::Expr(e) = value {
@@ -263,8 +263,9 @@ impl NoNavigationWithoutResolve {
     }
 }
 
-/// `expressionIsAllowedType`: `ResolvedPathname` of `$app/types`, by assignability both ways, which tells it from what it
-/// only includes, such as `Pathname`. With `nullish`, `null` and `undefined` are allowed, and taken off the type.
+/// `expressionIsAllowedType`: `$app/types`' `ResolvedPathname`, by assignability in both directions, which
+/// distinguishes it from types it only includes, such as `Pathname`. With `nullish`, `null` and `undefined` are allowed
+/// and removed from the type.
 fn is_allowed_type(mut ty: Type<'_>, nullish: bool) -> bool {
     let Some(types) = ty.file().types() else {
         return false;
@@ -367,7 +368,7 @@ fn starts_with<'a>(lookups: &mut Lookups<'a>, value: Value<'a, '_>, prefix: &[u8
         Value::Text(text) => return text.starts_with(prefix),
         Value::Expr(e) => e,
     };
-    // Of each template on the way, whether what is before its first substitution starts with `prefix`.
+    // For each template along the way, whether its text before the first substitution starts with `prefix`.
     let mut is_before_first = false;
     let starts = loop {
         match e.kind() {
@@ -394,7 +395,7 @@ fn starts_with<'a>(lookups: &mut Lookups<'a>, value: Value<'a, '_>, prefix: &[u8
     starts || is_before_first
 }
 
-/// `hasRelExternal`: an attribute `rel` of the start tag says `external`, or names a constant that does.
+/// `hasRelExternal`: true if the start tag's `rel` attribute says `external`, or names a constant that does.
 fn has_rel_external(start_tag: SvelteNode<'_>) -> bool {
     let is_external = |e: Expr<'_>| {
         let declarator = Lookups::new().declarator(e).flatten();
@@ -499,7 +500,7 @@ impl Rule for NoNavigationWithoutResolve {
         }
     }
 
-    /// Upstream's listener of `Program`.
+    /// Upstream's `Program` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         if !file.mentions("$app/navigation") {

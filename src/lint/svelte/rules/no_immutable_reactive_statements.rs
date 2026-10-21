@@ -17,7 +17,7 @@ const IMMUTABLE: Message = Message::new(
     "This statement is not reactive because all variables referenced in the reactive statement are immutable.",
 );
 
-/// What is known of which variables are mutable, and the patterns that `hasWriteReference` has looked at.
+/// What's known about which variables are mutable, and the patterns `hasWriteReference` has inspected.
 #[derive(Default)]
 struct Mutability<'a> {
     known: Vec<(SvelteVariable<'a>, bool)>,
@@ -67,7 +67,7 @@ impl<'a> Mutability<'a> {
                         return true;
                     }
                 }
-                // `FindVariableContext` is made again for each definition.
+                // `FindVariableContext` is created again for each definition.
                 self.seen.clear();
                 self.has_write(variable)
             }
@@ -89,7 +89,7 @@ impl<'a> Mutability<'a> {
         false
     }
 
-    /// `hasWriteMember`, of `e` and of each member expression that it is the object of, outward.
+    /// `hasWriteMember`, for `e` and each member expression it's the object of, outward.
     fn has_write_member(&mut self, mut e: Expr<'a>) -> bool {
         while let Node::Expr(parent) = e.parent() {
             match parent.kind() {
@@ -108,7 +108,7 @@ impl<'a> Mutability<'a> {
         let Some(each) = owner_as(e, SvelteTag::EachBlock, Role::Expression) else {
             return false;
         };
-        // `hasWriteReference` of the item.
+        // `hasWriteReference` for the item.
         let Some(context) = each.code(Role::Context).and_then(|it| it.node()) else {
             return false;
         };
@@ -143,11 +143,11 @@ impl Rule for NoImmutableReactiveStatements {
         (file.svelte().is_some() && should_run(file, WITHOUT_RUNES)).then_some(())
     }
 
-    /// Upstream's listener of `SvelteReactiveStatement`.
+    /// Upstream's `SvelteReactiveStatement` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         let top = file.top_level_scope();
-        // `iterateRangeReferences`: the references of the variables of the top level, by where they start.
+        // `iterateRangeReferences`: the references to top-level variables, sorted by start.
         let mut in_top: Vec<SvelteReference<'a>> =
             file.svelte_variables_of(top).flat_map(SvelteVariable::references).collect();
         bun_lint::utils::sort::sort_by_key(&mut in_top, |it| it.span().start);

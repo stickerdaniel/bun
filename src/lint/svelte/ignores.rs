@@ -1,34 +1,34 @@
-//! The `svelte-ignore` comments of a component, as eslint-plugin-svelte's `getSvelteIgnoreItems` finds them
-//! (`shared/svelte-compile-warns/ignore-comment.js`): in the comments of its code and in its HTML comments, each code of one, or
-//! the comment where it names none.
+//! A component's `svelte-ignore` comments, as eslint-plugin-svelte's `getSvelteIgnoreItems` finds them
+//! (`shared/svelte-compile-warns/ignore-comment.js`): in its code comments and its HTML comments, one item per code, or
+//! the comment itself if it names none.
 
 use bun_core::strings;
 use bun_lint::prelude::*;
 use std::borrow::Cow;
 
-/// A code that a `svelte-ignore` comment names, or the comment where it names none.
+/// A code a `svelte-ignore` comment names, or the comment if it names none.
 pub(crate) struct Ignore<'a> {
     /// The comment, with its delimiters, in the component.
     pub(crate) comment: Span,
-    /// The code as it is written and where it is. `None`: the comment names none.
+    /// The code as written, and its span. `None` if the comment names none.
     pub(crate) code: Option<(&'a [u8], Span)>,
-    /// What Svelte 5 calls the code: `codeForV5`.
+    /// Svelte 5's name for the code: `codeForV5`.
     pub(crate) code_for_five: Cow<'a, [u8]>,
 }
 
 impl Ignore<'_> {
-    /// `range[0]`, which they are sorted by.
+    /// `range[0]`, which they're sorted by.
     fn start(&self) -> u32 {
         self.code.map_or(self.comment.start, |it| it.1.start)
     }
 
-    /// Whether it ignores what is warned about as `code`.
+    /// True if it ignores warnings with the code `code`.
     pub(crate) fn ignores(&self, code: &[u8]) -> bool {
         self.code.is_some_and(|it| it.0 == code) || *self.code_for_five == *code
     }
 }
 
-/// `V5_REPLACEMENTS`: the codes of Svelte 4 that Svelte 5 has under another name than with `_` for each `-`.
+/// `V5_REPLACEMENTS`: the Svelte 4 codes whose Svelte 5 name isn't just the code with `_` for each `-`.
 const V5_REPLACEMENTS: &[(&[u8], &[u8])] = &[
     (
         b"non-top-level-reactive-declaration",
@@ -50,7 +50,7 @@ const V5_REPLACEMENTS: &[(&[u8], &[u8])] = &[
     (b"unused-export-let", b"export_let_unused"),
 ];
 
-/// `getSvelteIgnoreItems`: of the comments of the code, then of the HTML comments, the last first.
+/// `getSvelteIgnoreItems`: from the code comments, then from the HTML comments, last first.
 pub(crate) fn ignores_of<'a>(file: &'a File<'a>) -> Vec<Ignore<'a>> {
     let (Some(component), Some(view)) = (file.svelte(), file.view()) else {
         return Vec::new();
@@ -87,7 +87,8 @@ pub(crate) fn ignores_of<'a>(file: &'a File<'a>) -> Vec<Ignore<'a>> {
     found
 }
 
-/// The codes of `value`, what is in `comment`, which is in the component from `start` on, if it is a `svelte-ignore` comment.
+/// Adds the codes of `value`, the contents of `comment`, which starts at `start` in the component, if it's a
+/// `svelte-ignore` comment.
 fn add<'a>(found: &mut Vec<Ignore<'a>>, comment: Span, value: &'a [u8], start: u32) {
     // `/^\s*svelte-ignore\s+/`
     let before = value.len() - strings::trim_js_whitespace_start(value).len();
@@ -156,7 +157,7 @@ fn skip_whitespace(text: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// `codeList` with each `/\([^)]*\)/gu` as blanks, which separate codes.
+/// `codeList` with each `/\([^)]*\)/gu` blanked, which separates codes.
 fn without_notes(list: &[u8]) -> Cow<'_, [u8]> {
     let Some(first) = strings::index_of_char_usize(list, b'(') else {
         return Cow::Borrowed(list);

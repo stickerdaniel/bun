@@ -66,8 +66,8 @@ impl Rule for NoExportLoadInSvelteModuleInKitPages {
     }
 }
 
-/// Reports the name at `span`, the `Identifier` that upstream's listener is called with, which is part of `owner`: the function,
-/// or the pattern of the declarator.
+/// Reports the name at `span`, the `Identifier` upstream's listener is called with, which belongs to `owner`: the
+/// function, or the declarator's pattern.
 fn report<'a>(owner: Node<'a>, span: Span, cx: &mut Cx<'a, NoExportLoadInSvelteModuleInKitPages>) {
     let mut identifier = None;
     identifiers_of(owner, |it| {

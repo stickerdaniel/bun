@@ -20,7 +20,7 @@ impl Rule for NoStoreAsync {
         file.mentions("svelte/store").then_some(())
     }
 
-    /// Upstream's listener of `Program`.
+    /// Upstream's `Program` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         for call in store_calls(file).into_iter().filter_map(Expr::as_call_or_new) {

@@ -14,13 +14,13 @@ const USING_RAW_STORE_IN_TEXT: Message = Message::new(
     "Use the $ prefix or the get function to access reactive values instead of accessing the raw store.",
 );
 
-/// `createStoreCheckerForES`: the variables that a call of `svelte/store` initializes, each with whether it is a `const`.
+/// `createStoreCheckerForES`: the variables a `svelte/store` call initializes, each with whether it's a `const`.
 pub struct State<'a> {
     stores: Vec<(SvelteVariable<'a>, bool)>,
 }
 
-/// How an operand is checked: `consistent`, a union is a store only if each of its types is. `fixes`: a store that is an
-/// identifier gets its `$`.
+/// How an operand is checked. With `consistent`, a union is a store only if each of its types is. With `fixes`, a store
+/// that's an identifier gets its `$`.
 #[derive(Copy, Clone)]
 struct How {
     consistent: bool,
@@ -50,14 +50,14 @@ impl RequireStoreReactiveAccess {
             .fix(|fixer| (is_identifier && how.fixes).then(|| fixer.insert_before(e, "$")));
     }
 
-    /// The code that `node` has as `role`, where it is an expression of the program.
+    /// The code `node` has in `role`, if it's a program expression.
     fn verify_code<'a>(&self, node: SvelteNode<'a>, role: Role, how: How, cx: &mut Cx<'a, Self>) {
         let e = node.code(role).and_then(|it| it.node()).and_then(Node::as_expr);
         self.verify(e, how, cx);
     }
 }
 
-/// `createStoreChecker`: with types where there are some, as `createStoreCheckerForTS`, else by the calls of `svelte/store`.
+/// `createStoreChecker`: by types where available, as `createStoreCheckerForTS`, otherwise by the `svelte/store` calls.
 fn is_store<'a>(e: Expr<'a>, consistent: bool, stores: &[(SvelteVariable<'a>, bool)]) -> bool {
     if e.file().types().is_some() {
         return is_store_type(e, e.ty().get_apparent_type(), consistent);
@@ -75,7 +75,7 @@ fn is_store<'a>(e: Expr<'a>, consistent: bool, stores: &[(SvelteVariable<'a>, bo
     found.is_some_and(|it| !consistent || it.1)
 }
 
-/// `isStoreType`: a type with a property `subscribe` that can be called with two callbacks.
+/// `isStoreType`: a type with a `subscribe` property that can be called with two callbacks.
 fn is_store_type<'a>(at: Expr<'a>, ty: Type<'a>, consistent: bool) -> bool {
     each_type(ty, consistent, &mut |ty| {
         let Some(subscribe) = ty.get_property(b"subscribe") else {
@@ -95,7 +95,7 @@ fn is_store_type<'a>(at: Expr<'a>, ty: Type<'a>, consistent: bool) -> bool {
     })
 }
 
-/// `eachTypeCheck`: `check` of each type of a union, all of them if `consistent`, else one.
+/// `eachTypeCheck`: `check` on each type of a union, requiring all of them if `consistent`, otherwise one.
 fn each_type<'a>(ty: Type<'a>, consistent: bool, check: &mut dyn FnMut(Type<'a>) -> bool) -> bool {
     if !ty.is_union() {
         return check(ty);
@@ -119,7 +119,7 @@ fn accepts_store(element: Option<SvelteNode<'_>>) -> bool {
     }
 }
 
-/// The element of an attribute: its start tag's parent.
+/// An attribute's element: its start tag's parent.
 fn element_of(attribute: SvelteNode<'_>) -> Option<SvelteNode<'_>> {
     attribute.parent()?.parent()
 }
@@ -297,8 +297,8 @@ impl Rule for RequireStoreReactiveAccess {
         }
     }
 
-    /// `Property` with a computed key, and the `SpreadElement` of an object literal. A program can have that of `{...a}` of a
-    /// component in one, which is no `SpreadElement` of ESLint's tree.
+    /// `Property` with a computed key, and an object literal's `SpreadElement`. A program can have a component's
+    /// `{...a}` in one, which isn't a `SpreadElement` in ESLint's tree.
     fn prop<'a>(&self, prop: Prop<'a>, cx: &mut Cx<'a, Self>) {
         match prop.kind() {
             PropKind::Spread => {
@@ -358,7 +358,7 @@ impl Rule for RequireStoreReactiveAccess {
 }
 
 impl RequireStoreReactiveAccess {
-    /// Upstream's listener of `SvelteDirective`.
+    /// Upstream's `SvelteDirective` listener.
     fn directive<'a>(&self, node: SvelteNode<'a>, cx: &mut Cx<'a, Self>) {
         let is_shorthand = node.has(SvelteFlags::SHORTHAND);
         let fixes_unless_shorthand = How {

@@ -246,8 +246,8 @@ impl<'a> Binding<'a> {
                 && oxlint_ignores_declarator(symbol, reference.ident().start()))
     }
 
-    /// In a component, each `$x` of the store `x` is a read of `x`, in place of the read in the code that the lowering adds at
-    /// the end: [`store_of`].
+    /// In a component, each `$x` of the store `x` is a read of `x`, replacing the read in the code the lowering
+    /// appends: [`store_of`].
     fn references(self) -> impl Iterator<Item = Use<'a>> {
         let store = self.class.is_none().then(|| store_of(self.symbol)).flatten();
         let is_made_up = move |it: &Reference<'a>| {
@@ -269,8 +269,8 @@ impl<'a> Binding<'a> {
 #[derive(Copy, Clone)]
 struct Use<'a> {
     reference: Reference<'a>,
-    /// A `$x` of the store `x`: svelte-eslint-parser makes each a reference of `x` that only reads (`analyzeStoreScope`),
-    /// also where it assigns to `$x`.
+    /// True for a `$x` of the store `x`: svelte-eslint-parser makes each one a read-only reference to `x`
+    /// (`analyzeStoreScope`), even where it assigns to `$x`.
     is_of_store: bool,
 }
 
@@ -306,8 +306,8 @@ impl<'a> std::ops::Deref for Use<'a> {
     }
 }
 
-/// `$x` of the store `x` of a component, with the view of the program. The program has a variable `$x`, and reads `x` once:
-/// the lowering declares `$x` and calls a helper with both at the end, which rules do not see.
+/// The store `x` for a component's `$x`, with the program's view. The program has a variable `$x`, and reads `x` once:
+/// the lowering declares `$x` and calls a helper with both at the end, which rules don't see.
 fn store_of<'a>(symbol: Symbol<'a>) -> Option<(Symbol<'a>, &'a View)> {
     let file = symbol.file();
     let view = file.view()?;
@@ -320,7 +320,7 @@ fn store_of<'a>(symbol: Symbol<'a>) -> Option<(Symbol<'a>, &'a View)> {
     is_dollar_of_store(store).then_some((store, view))
 }
 
-/// Whether `symbol` is a `$x` that only the lowering of a component declares, which is no variable of svelte-eslint-parser.
+/// True if `symbol` is a `$x` that only a component's lowering declares, which isn't a svelte-eslint-parser variable.
 fn is_dollar_of_store(symbol: Symbol<'_>) -> bool {
     let Some(view) = symbol.file().view() else {
         return false;
@@ -1670,7 +1670,7 @@ impl NoUselessAssignment {
         }
     }
 
-    /// `is_program`: the code path of the program ends, after every listener of `Program:exit`.
+    /// `is_program` is true when the program's code path ends, after every `Program:exit` listener.
     fn verify<'a>(mut target: ScopeStack<'a>, is_program: bool, cx: &mut Cx<'a, Self>) {
         // Raise each block's end to the largest end so far. Then an identifier is inside some block if the last block
         // that starts before it ends after it.

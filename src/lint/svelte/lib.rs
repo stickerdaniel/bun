@@ -1,5 +1,5 @@
-//! The rules of eslint-plugin-svelte 3.23.1, on the components of Svelte that are linted here: each reads the component as
-//! svelte-eslint-parser 1.9 presents it (`bun_lint::ast::svelte`) and reports in its places.
+//! eslint-plugin-svelte 3.23.1's rules, on natively linted Svelte components: each reads the component as
+//! svelte-eslint-parser 1.9 presents it (`bun_lint::ast::svelte`) and reports in component positions.
 //!
 //! Ports of the rules of https://github.com/sveltejs/eslint-plugin-svelte, Copyright (c) 2021 Yosuke Ota, under the MIT
 //! License: see LICENSE.md.

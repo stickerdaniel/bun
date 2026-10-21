@@ -45,7 +45,7 @@ impl Rule for RequireEventDispatcherTypes {
 
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
-        // `lang` of some script, `getLangValue`: the value, where all its parts are text.
+        // Some script's `lang`, `getLangValue`: the value, if all its parts are text.
         let is_typescript = file.svelte_nodes_of(SvelteTag::ScriptElement).any(|script| {
             let Some(lang) = attributes(script, b"lang").next() else {
                 return false;

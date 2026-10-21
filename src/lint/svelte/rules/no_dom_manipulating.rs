@@ -35,7 +35,7 @@ const DOM_MANIPULATING_METHODS: [&[u8]; 15] = [
 const DOM_MANIPULATING_PROPERTIES: [&[u8]; 5] =
     [b"textContent", b"innerHTML", b"outerHTML", b"innerText", b"outerText"];
 
-/// `verifyIdentifier`: the member access of `e` that calls a method or sets a property that changes the DOM.
+/// `verifyIdentifier`: the member access on `e` that calls a method or sets a property that changes the DOM.
 fn manipulation<'a>(e: Expr<'a>) -> Option<Expr<'a>> {
     let Node::Expr(member) = e.parent() else {
         return None;
@@ -70,7 +70,7 @@ impl Rule for NoDomManipulating {
 
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
-        // The variables that `bind:this` of an element of HTML sets, in the order of the directives.
+        // The variables that an HTML element's `bind:this` sets, in directive order.
         let mut elements: Vec<SvelteVariable<'a>> = Vec::new();
         for directive in file.svelte_nodes_of(SvelteTag::Directive) {
             if directive.kind() != SvelteKind::Binding || directive.name() != b"this" {

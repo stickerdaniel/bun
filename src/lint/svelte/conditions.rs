@@ -3,13 +3,14 @@ use bun_lint::ast::File;
 use bun_lint::ast::svelte::KitFileType;
 use bun_semver::{SlicedString, Version};
 
-/// One of `meta.conditions` of a rule of eslint-plugin-svelte: the rule runs on a component where one of them holds
+/// One of an eslint-plugin-svelte rule's `meta.conditions`: the rule runs on a component if one of them holds
 /// (`shouldRun`). An empty list allows anything.
 pub(crate) struct Condition {
     pub svelte_versions: &'static [&'static str],
     /// `svelteFileTypes`: `".svelte"`, `".svelte.[js|ts]"`.
     pub svelte_file_types: &'static [&'static str],
-    /// `runes` of svelte-eslint-parser's services ([`File::svelte_runes`]), which for a component is never `'undetermined'`.
+    /// `runes` from svelte-eslint-parser's services ([`File::svelte_runes`]), which is never `'undetermined'` for a
+    /// component.
     pub runes: &'static [bool],
     pub kit_file_types: &'static [KitFileType],
     /// `svelteKitVersions`: [`SvelteContext::kit_version`](bun_lint::ast::svelte::SvelteContext::kit_version).
@@ -18,8 +19,8 @@ pub(crate) struct Condition {
 
 impl Condition {
     fn holds<'a>(&self, file: &'a File<'a>) -> bool {
-        // A file that is no component: `getSvelteContext` has no file of SvelteKit for it, runes only for a `.svelte.js` or
-        // `.svelte.ts` file, and Svelte 5, which is what the parser here reads.
+        // A file that isn't a component: `getSvelteContext` gives it no SvelteKit file type, runes only for a
+        // `.svelte.js` or `.svelte.ts` file, and Svelte 5, which is what the native parser reads.
         let Some(context) = file.svelte_context() else {
             let path = file.path();
             let is_script = path.ends_with(b".svelte.js") || path.ends_with(b".svelte.ts");
@@ -47,13 +48,13 @@ impl Condition {
     }
 }
 
-/// Whether a rule with `conditions` runs on `file`.
+/// True if a rule with `conditions` runs on `file`.
 pub(crate) fn should_run<'a>(file: &'a File<'a>, conditions: &[Condition]) -> bool {
     conditions.is_empty() || conditions.iter().any(|it| it.holds(file))
 }
 
-/// `semver.satisfies(VERSION, ">=" + least)` of the `svelte/compiler` of `file`, where its version is known: a prerelease does not,
-/// and neither does a `-` without one, which is no version.
+/// `semver.satisfies(VERSION, ">=" + least)` for `file`'s `svelte/compiler`, if its version is known. A prerelease
+/// doesn't satisfy it, and neither does a `-` without one, which isn't a version.
 pub(crate) fn has_compiler_at_least<'a>(file: &'a File<'a>, least: [u64; 3]) -> bool {
     let Some(version) = file
         .svelte_context()

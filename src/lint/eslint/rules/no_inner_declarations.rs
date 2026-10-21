@@ -7,22 +7,22 @@ pub struct NoInnerDeclarations(Config);
 pub const MOVE_DECL_TO_ROOT: Message =
     Message::new("moveDeclToRoot", "Move {{type}} declaration to {{body}} root.");
 
-/// The options, and the check. eslint-plugin-svelte's rule of the same name is this one, for which a statement at the top level
-/// of a script of a component is at the root.
+/// The options, and the check. eslint-plugin-svelte's rule of the same name is this one, except that a top-level
+/// statement in a component's script counts as at the root.
 pub struct Config {
     is_both: bool,
     allows_block_scoped_functions: bool,
     has_options: bool,
     /// An oxlint option.
     allows_namespaces: bool,
-    /// The parent of a statement at the top level of a script is the `Program`, not the `SvelteScriptElement`.
+    /// True if a top-level statement in a script has the `Program` as its parent, not the `SvelteScriptElement`.
     scripts_are_roots: bool,
 }
 
-/// What [`Config::finding`] finds: `{{type}}`, and where it is reported.
+/// What [`Config::finding`] finds: `{{type}}`, and the reported position.
 pub struct Finding {
     pub kind: &'static str,
-    /// The keyword, for oxlint. Else the statement.
+    /// The keyword, for oxlint. Otherwise the statement.
     pub keyword: Option<Span>,
 }
 
@@ -48,7 +48,7 @@ impl Config {
         }
     }
 
-    /// What of [`NoInnerDeclarations::ON`] the options listen to.
+    /// The part of [`NoInnerDeclarations::ON`] the options listen to.
     pub fn narrow(&self) -> On {
         let mut on = On::new().stmts(&[StmtTag::Fn]);
         if self.is_both {
@@ -57,7 +57,7 @@ impl Config {
         on
     }
 
-    /// What is reported of `statement`, a function or a `var`, where it is not at the root.
+    /// The finding for `statement`, a function or a `var`, if it isn't at the root.
     pub fn finding<'a>(&self, statement: Stmt<'a>, file: &'a File<'a>) -> Option<Finding> {
         let language = file.language();
         if language.is_oxlint {
