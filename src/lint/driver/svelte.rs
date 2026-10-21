@@ -562,10 +562,9 @@ pub(crate) fn route(path: &[u8], config: &ResolvedConfig) -> Option<bool> {
     if !path.ends_with(b".svelte") || !is_read_by_svelte_parser(config) {
         return None;
     }
-    let processor = config.processor.as_deref();
     let language = config.language_name.as_deref();
     Some(
-        (processor.is_none_or(|it| it == b"svelte/svelte") || processes_here(config))
+        (config.processor.is_none() || processes_here(config))
             && language.is_none_or(|it| matches!(it, b"@/js" | b"js/js"))
             && !has_unknown_runes(&config.language.parser_options),
     )
