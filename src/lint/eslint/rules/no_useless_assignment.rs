@@ -257,7 +257,7 @@ impl<'a> Binding<'a> {
         let uses_of_store = store.into_iter().flat_map(move |(store, _)| {
             (store.references())
                 .filter(move |it| !is_made_up(it))
-                .map(Use::of_store)
+                .map(Use::from_store)
         });
         (self.symbol.references())
             .filter(move |&it| self.has(it) && !is_made_up(&it))
@@ -272,30 +272,30 @@ struct Use<'a> {
     reference: Reference<'a>,
     /// True for a `$x` of the store `x`: svelte-eslint-parser makes each one a read-only reference to `x`
     /// (`analyzeStoreScope`), even where it assigns to `$x`.
-    is_of_store: bool,
+    is_store_access: bool,
 }
 
 impl<'a> Use<'a> {
     fn of(reference: Reference<'a>) -> Use<'a> {
         Use {
             reference,
-            is_of_store: false,
+            is_store_access: false,
         }
     }
 
-    fn of_store(reference: Reference<'a>) -> Use<'a> {
+    fn from_store(reference: Reference<'a>) -> Use<'a> {
         Use {
             reference,
-            is_of_store: true,
+            is_store_access: true,
         }
     }
 
     fn is_read(self) -> bool {
-        self.is_of_store || self.reference.is_read()
+        self.is_store_access || self.reference.is_read()
     }
 
     fn is_write(self) -> bool {
-        !self.is_of_store && self.reference.is_write()
+        !self.is_store_access && self.reference.is_write()
     }
 }
 
@@ -318,11 +318,11 @@ fn store_of<'a>(symbol: Symbol<'a>) -> Option<(Symbol<'a>, &'a View)> {
         return None;
     }
     let store = (symbol.scope()).get_bytes(&[b"$", symbol.name().bytes()].concat())?;
-    is_dollar_of_store(store).then_some((store, view))
+    is_synthetic_store_variable(store).then_some((store, view))
 }
 
 /// True if `symbol` is a `$x` that only a component's lowering declares, which isn't a svelte-eslint-parser variable.
-fn is_dollar_of_store(symbol: Symbol<'_>) -> bool {
+fn is_synthetic_store_variable(symbol: Symbol<'_>) -> bool {
     let Some(view) = symbol.file().view() else {
         return false;
     };
@@ -1525,7 +1525,7 @@ impl NoUselessAssignment {
             || !variable.has_reads()
             || oxlint_skips(variable)
             || oxlint_treats_as_exported(variable, &mut cx.state.exported)
-            || is_dollar_of_store(variable)
+            || is_synthetic_store_variable(variable)
         {
             return;
         }
@@ -1808,7 +1808,7 @@ impl NoUselessAssignment {
                 let is_ignored = !cfg!(debug_assertions) && !state.unknown.contains(&variable)
                     || oxlint_skips(variable.symbol)
                     || oxlint_treats_as_exported(variable.symbol, &mut state.exported)
-                    || is_dollar_of_store(variable.symbol)
+                    || is_synthetic_store_variable(variable.symbol)
                     || get_code_path_start_scope(scope, &state.code_path_start_scopes)
                         != Some(top.scope)
                     || variable.class.is_none() && variable.symbol.is_marked_used()

@@ -1329,10 +1329,10 @@ fn merge_with_residual(
 ) {
     use crate::runner::{Order, Visit};
     // The shown messages, then the ones comments suppress.
-    if let Some(of_residual) = problems.get_mut(residual.clone()) {
-        LintMessage::sort_in_linted(of_residual);
+    if let Some(residual_messages) = problems.get_mut(residual.clone()) {
+        LintMessage::sort_in_linted(residual_messages);
     }
-    let (Some(of_residual), Some(of_native)) =
+    let (Some(residual_messages), Some(native_messages)) =
         (problems.get(residual.clone()), problems.get(native.clone()))
     else {
         return;
@@ -1340,7 +1340,7 @@ fn merge_with_residual(
     let unconfigured = 2 * config.rules.len() as u64 + 2;
     // For the residual message at index `r`.
     let visit_of = |r: usize| {
-        let it = of_residual.get(r)?;
+        let it = residual_messages.get(r)?;
         let reported_on = it.reported_on.as_ref()?;
         let rank = reported_on.rank.unwrap_or_else(|| match &it.rule_id {
             Some(RuleId::Js(rule)) => config
@@ -1378,8 +1378,8 @@ fn merge_with_residual(
     };
     let mut merged = Vec::with_capacity(residual.len() + native.len());
     let (mut r, mut n) = (0, 0);
-    while r < of_residual.len() || n < of_native.len() {
-        let takes_residual = match (of_residual.get(r), of_native.get(n)) {
+    while r < residual_messages.len() || n < native_messages.len() {
+        let takes_residual = match (residual_messages.get(r), native_messages.get(n)) {
             (Some(a), Some(b)) => match a.place_in_linted().cmp(&b.place_in_linted()) {
                 std::cmp::Ordering::Equal => visit_of(r).is_none_or(|key| {
                     native_keys.get(n).is_none_or(|(visit, selector, rank)| {

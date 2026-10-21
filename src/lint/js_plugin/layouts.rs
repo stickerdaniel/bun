@@ -369,7 +369,7 @@ pub(super) fn write(out: &mut Vec<u8>) {
         all.filter_map(|it| strings::split_once_char(it, b':'))
             .collect()
     });
-    let of_svelte: FxHashMap<&[u8], &[u8]> = strings::split(SVELTE, b";")
+    let svelte_properties: FxHashMap<&[u8], &[u8]> = strings::split(SVELTE, b";")
         .filter_map(|it| strings::split_once_char(it, b':'))
         .collect();
     for &node_type in NodeType::ALL {
@@ -440,7 +440,7 @@ pub(super) fn write(out: &mut Vec<u8>) {
                     ],
                 ),
             };
-            let svelte = of_svelte.get(node_type.name().as_bytes()).copied();
+            let svelte = svelte_properties.get(node_type.name().as_bytes()).copied();
             let properties: Vec<Property> = match svelte {
                 Some(order) => strings::split(order, b",")
                     .map(|name| match name {

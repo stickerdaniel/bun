@@ -448,7 +448,7 @@ fn run_case(
                     .map_or(LintContext::Standalone, LintContext::Project),
                 prepare: None,
             });
-            return Ok(compare::problem_of_component(
+            return Ok(compare::component_problem(
                 entry,
                 code,
                 linted.ok_or(())?,

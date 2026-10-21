@@ -303,10 +303,10 @@ impl Rule for RequireStoreReactiveAccess {
         match prop.kind() {
             PropKind::Spread => {
                 let value = prop.value();
-                let of_attribute = value.and_then(|it| {
+                let attribute_value = value.and_then(|it| {
                     owner_as(it, SvelteTag::SpreadAttribute, Role::Argument)
                 });
-                if of_attribute.is_none() {
+                if attribute_value.is_none() {
                     self.verify(value, PLAIN, cx);
                 }
             }

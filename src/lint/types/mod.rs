@@ -542,7 +542,7 @@ pub fn with_file_and_modules<R>(
         modules,
         formatter,
         inferred,
-        of_component: None,
+        component_program: None,
     };
     with_file_besides(checker, file, path, language, read_library, &besides, then)
 }
@@ -552,7 +552,7 @@ struct Besides<'c> {
     modules: Option<&'c dyn crate::modules::Modules>,
     formatter: Option<&'c dyn crate::formats::Formats>,
     inferred: Option<&'c dyn crate::linter::globals::InferredGlobals>,
-    of_component: Option<OfComponent<'c>>,
+    component_program: Option<ComponentProgram<'c>>,
 }
 
 fn with_file_besides<R>(
@@ -583,7 +583,7 @@ fn with_file_besides<R>(
         if let Some(inferred) = besides.inferred {
             file.set_inferred_globals(inferred);
         }
-        if let Some(of) = &besides.of_component {
+        if let Some(of) = &besides.component_program {
             file.set_view(of.view);
             file.set_svelte(of.component, of.lowered);
         }
@@ -593,7 +593,7 @@ fn with_file_besides<R>(
 
 /// Extra information about the type-checked program file of a Svelte component.
 #[derive(Copy, Clone)]
-pub struct OfComponent<'c> {
+pub struct ComponentProgram<'c> {
     /// What rules see of the program: [`File::view`].
     pub view: &'c crate::ast::view::View,
     /// [`File::svelte`]
@@ -602,20 +602,20 @@ pub struct OfComponent<'c> {
 }
 
 /// [`with_file_and_modules`] for the file `file` of the component `of`, which is linted under `path`.
-pub fn with_file_of_component<R>(
+pub fn with_component_file<R>(
     checker: &mut bun_sema::check::Checker<'_, '_>,
     (file, path): (FileId, &[u8]),
     language: &crate::language::LanguageOptions,
     read_library: Option<ReadLibrary<'_>>,
     modules: Option<&dyn crate::modules::Modules>,
-    of: OfComponent<'_>,
+    of: ComponentProgram<'_>,
     then: impl for<'a> FnOnce(&'a File<'a>) -> R,
 ) -> Option<R> {
     let besides = Besides {
         modules,
         formatter: None,
         inferred: None,
-        of_component: Some(of),
+        component_program: Some(of),
     };
     with_file_besides(
         checker,

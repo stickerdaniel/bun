@@ -30,7 +30,7 @@ impl<'v> Units<'v> {
 
     /// True if the text is a component's.
     #[inline]
-    pub(super) fn is_of_component(&self) -> bool {
+    pub(super) fn is_in_component(&self) -> bool {
         self.view.is_some()
     }
 
@@ -56,7 +56,7 @@ impl<'v> Units<'v> {
 
     /// The position of the byte at `offset` in the text the program gets.
     #[inline]
-    pub(super) fn of_text_to_utf16(&self, offset: u32) -> u32 {
+    pub(super) fn text_to_utf16(&self, offset: u32) -> u32 {
         self.table.to_utf16(offset)
     }
 

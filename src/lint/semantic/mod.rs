@@ -341,7 +341,7 @@ impl<'a> Symbol<'a> {
 
     /// The symbol whose [`key`](Symbol::key) is `key`.
     #[inline]
-    pub(crate) fn of_key(file: &'a File<'a>, key: usize) -> Self {
+    pub(crate) fn from_key(file: &'a File<'a>, key: usize) -> Self {
         Symbol::at(file, key as u32)
     }
 

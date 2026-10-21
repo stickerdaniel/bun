@@ -288,7 +288,7 @@ impl Context<'_, '_> {
                 program: &program.lowered.text,
                 is_javascript: program.is_javascript,
                 projects: &program.projects,
-                of_component: bun_lint::types::OfComponent {
+                component_program: bun_lint::types::ComponentProgram {
                     view: &program.view,
                     component: &program.summary,
                     lowered: &program.scopes,

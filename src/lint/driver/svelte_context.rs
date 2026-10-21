@@ -135,7 +135,7 @@ impl Contexts {
     fn svelte_version(&self, config: &ResolvedConfig, path: &[u8]) -> SvelteVersion {
         let plugin = (config.js_plugins.iter())
             .filter_map(|it| it.module.as_deref())
-            .find(|it| crate::svelte::is_of_svelte_plugin(it));
+            .find(|it| crate::svelte::is_svelte_plugin_module(it));
         let from = paths::from_native(plugin.unwrap_or(path));
         let from = paths::dirname(&from);
         if let Some(found) = self.svelte_versions.lock().get(from) {
@@ -340,14 +340,14 @@ fn parse_svelte_config(text: &[u8]) -> Result<Json, Box<LintMessage>> {
         &mut |file| {
             config = match bun_lint::linter::parse_error(file) {
                 Some(fatal) => Err(Box::new(fatal)),
-                None => Ok(of_program(file)),
+                None => Ok(parse_exported_config(file)),
             };
         },
     );
     config
 }
 
-fn of_program<'a>(file: &'a File<'a>) -> Json {
+fn parse_exported_config<'a>(file: &'a File<'a>) -> Json {
     let exported = file.body().iter().find_map(|it| match it.kind() {
         StmtKind::ExportDefault(e) => Some(e),
         _ => None,

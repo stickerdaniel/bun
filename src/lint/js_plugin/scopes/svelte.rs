@@ -104,7 +104,7 @@ pub(in crate::js_plugin) fn copied_identifiers<'a>(
     let mut names: FxHashMap<u32, SmallVec<[u32; 2]>> =
         starts.iter().map(|&it| (it, SmallVec::new())).collect();
     for (node, id) in nodes.iter().zip(0u32..) {
-        if !node.is_of_component() && node.node_type() == NodeType::Identifier {
+        if !node.is_in_component() && node.node_type() == NodeType::Identifier {
             if let Some(found) = names.get_mut(&node.span().start) {
                 found.push(id);
             }
@@ -134,7 +134,7 @@ impl<'t, 'a> Builder<'t, 'a> {
         for (node, id) in self.tree.nodes.iter().zip(0u32..) {
             let node_type = self.tree.node_type(id);
             let span = node.span();
-            if !node.is_of_component()
+            if !node.is_in_component()
                 && matches!(
                     node_type,
                     Some(
@@ -147,7 +147,7 @@ impl<'t, 'a> Builder<'t, 'a> {
             {
                 names.entry(span.start).or_default().push(id);
             }
-            let original = match node.is_of_component() {
+            let original = match node.is_in_component() {
                 true => span,
                 false => {
                     let start = view.in_file(span.start);
@@ -514,15 +514,19 @@ impl Builder<'_, '_> {
             (self.references.get(reference as usize)).is_some_and(|it| it.flags & TO_GLOBAL != 0)
         };
         // The `generics` ones come later.
-        let is_of_generics = |reference: &u32| {
+        let is_generics_reference = |reference: &u32| {
             let at = start_of(*reference);
             let code = file
                 .svelte()
                 .and_then(|it| Some(it.code(it.code_at(Span::new(at, at))?)?.1));
             code == Some(CodeKind::TypeParameters)
         };
-        let of_generics: Vec<u32> = items.iter().copied().filter(is_of_generics).collect();
-        items.retain(|it| !is_of_generics(it));
+        let generics_references: Vec<u32> = items
+            .iter()
+            .copied()
+            .filter(is_generics_reference)
+            .collect();
+        items.retain(|it| !is_generics_reference(it));
         let mut changed = false;
         for name in names {
             let is_it = |reference: &u32| {
@@ -540,7 +544,7 @@ impl Builder<'_, '_> {
             add_all_references(&mut items, &taken, &start_of);
             changed = true;
         }
-        items.extend(of_generics);
+        items.extend(generics_references);
         if changed && let Some(slot) = through.get_mut(module) {
             *slot = super::push_list(&mut self.lists, &items);
         }
@@ -663,7 +667,7 @@ fn add_all_references(list: &mut Vec<u32>, elements: &[u32], start_of: &impl Fn(
 
 /// The tree node for the component node `id`.
 fn svelte_vnode<'a>(file: &'a File<'a>, id: u32) -> VNode<'a> {
-    VNode::of_svelte(file, crate::ast::svelte::SvelteId(id))
+    VNode::from_svelte(file, crate::ast::svelte::SvelteId(id))
 }
 
 /// `def.node` or `def.parent`, if it's a program node.
@@ -675,6 +679,6 @@ fn def_vnode(node: Node<'_>) -> Option<VNode<'_>> {
         {
             Some(VNode::catch_clause(statement))
         }
-        _ => VNode::of_listened(node),
+        _ => VNode::from_listened(node),
     }
 }

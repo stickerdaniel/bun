@@ -125,17 +125,17 @@ struct Walk<'a> {
     is_same_microtask: bool,
     different: Vec<Node<'a>>,
     calls: Vec<Expr<'a>>,
-    is_of_reactive_statement: bool,
+    is_in_reactive_statement: bool,
 }
 
 impl<'a> Lint<'a, '_> {
     /// `verifyInternal`
-    fn verify(&mut self, roots: &[Node<'a>], calls: Vec<Expr<'a>>, is_same_microtask: bool, is_of_reactive_statement: bool) {
+    fn verify(&mut self, roots: &[Node<'a>], calls: Vec<Expr<'a>>, is_same_microtask: bool, is_in_reactive_statement: bool) {
         let mut walk = Walk {
             is_same_microtask,
             different: Vec::new(),
             calls,
-            is_of_reactive_statement,
+            is_in_reactive_statement,
         };
         for &root in roots {
             self.visit(root, &mut walk, bun_core::StackCheck::init());
@@ -153,7 +153,7 @@ impl<'a> Lint<'a, '_> {
         // `leaveNode`
         if let Node::Expr(e) = node
             && matches!(e.kind(), ExprKind::Await(_))
-            && (!walk.is_of_reactive_statement || !is_inside_of_async_function(node))
+            && (!walk.is_in_reactive_statement || !is_inside_of_async_function(node))
         {
             walk.is_same_microtask = false;
         }

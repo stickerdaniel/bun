@@ -62,7 +62,7 @@ pub struct Processor {
     /// No module exports it, so a realm has to run the whole config file to get it.
     pub needs_config_file: bool,
     /// Set if it's named `plugin/name`: the file of the module that exports the plugin, if any, and the name.
-    pub of_plugin: Option<(Option<Box<[u8]>>, Box<[u8]>)>,
+    pub named_plugin: Option<(Option<Box<[u8]>>, Box<[u8]>)>,
     id: u32,
     /// `[id, location]`
     json: Box<[u8]>,
@@ -83,7 +83,7 @@ impl Processor {
         Arc::new(Processor {
             needs_config_file: is_in_configuration(location)
                 || plugin.is_some_and(is_in_configuration),
-            of_plugin: name.map(|name| (module.map(Box::from), Box::from(name))),
+            named_plugin: name.map(|name| (module.map(Box::from), Box::from(name))),
             id,
             json: json.into(),
         })

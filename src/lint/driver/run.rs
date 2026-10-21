@@ -302,7 +302,7 @@ fn needs(target: &Target, typed_by_comments: &FxHashSet<&[u8]>) -> Needs {
     let residual = match is_component {
         true => crate::svelte::Residual::of(config),
         false => (crate::svelte::is_script(&target.path, config))
-            .then(|| crate::svelte::Residual::of_script(config))
+            .then(|| crate::svelte::Residual::for_script(config))
             .flatten(),
     };
     let has_hosted_rules = is_component && crate::svelte::has_hosted_rules(config);

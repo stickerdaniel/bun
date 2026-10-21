@@ -286,7 +286,7 @@ impl CommentDirectives {
     }
 
     /// `getFromRule`: the entries for `id` by name, then the entries for rules a function selects.
-    fn of_rule<'s, T>(map: &'s [(Key, T)], id: &[u8]) -> impl Iterator<Item = &'s T> {
+    fn from_rule<'s, T>(map: &'s [(Key, T)], id: &[u8]) -> impl Iterator<Item = &'s T> {
         let named = map
             .iter()
             .find(|it| matches!(&it.0, Key::Id(key) if **key == *id));
@@ -368,9 +368,9 @@ impl CommentDirectives {
                     written == self.rule_id
                 })
         };
-        let (of_used, kept): (Vec<LintMessage>, Vec<LintMessage>) =
+        let (used_messages, kept): (Vec<LintMessage>, Vec<LintMessage>) =
             kept.into_iter().partition(is_used);
-        removed.extend(of_used);
+        removed.extend(used_messages);
         kept
     }
 
@@ -382,7 +382,7 @@ impl CommentDirectives {
         blocks: &[Vec<&Block>],
         used: &mut [bool],
     ) -> bool {
-        for by_line in Self::of_rule(&self.lines, id) {
+        for by_line in Self::from_rule(&self.lines, id) {
             let on_line = by_line.iter().filter(|it| it.0 == message.line);
             for disable in on_line.flat_map(|it| &it.1) {
                 if disable.rules.test(id) {

@@ -1813,8 +1813,8 @@ pub(crate) fn listener_key<'a>(
     let listened = match node {
         Listened::Node(node) => {
             let node = node.unpack(file);
-            VNode::of_listened(node).map(|it| {
-                let mut of = of_es_node(file, it);
+            VNode::from_listened(node).map(|it| {
+                let mut of = from_es_node(file, it);
                 // svelte-eslint-parser has `$:` as a separate node, with the labeled statement's range.
                 if let Node::Stmt(statement) = node
                     && statement.is_svelte_reactive()
@@ -1824,9 +1824,9 @@ pub(crate) fn listener_key<'a>(
                 of
             })
         }
-        Listened::Es(node) => Some(of_es_node(file, VNode::unpack(node, file))),
+        Listened::Es(node) => Some(from_es_node(file, VNode::unpack(node, file))),
         Listened::Identifier(node, span, twin) => {
-            identifier_at(node.unpack(file), span, twin).map(|it| of_es_node(file, it))
+            identifier_at(node.unpack(file), span, twin).map(|it| from_es_node(file, it))
         }
         Listened::Svelte(id) => file.svelte_node(id).map(|node| OfNode {
             span: node.span(),
@@ -1874,7 +1874,7 @@ pub(crate) fn listener_key<'a>(
         Some(key) => Some(Cow::Owned(key.to_vec())),
         None => it.selector.map(|it| Cow::Borrowed(it.as_bytes())),
     });
-    let of_type = match when {
+    let type_key = match when {
         _ if is_event => None,
         When::Entering => names.map(|it| it.0),
         When::Leaving => names.map(|it| it.1),
@@ -1892,7 +1892,7 @@ pub(crate) fn listener_key<'a>(
     };
     (
         visit,
-        stated.or_else(|| of_type.map(|it| Cow::Borrowed(it.as_bytes()))),
+        stated.or_else(|| type_key.map(|it| Cow::Borrowed(it.as_bytes()))),
     )
 }
 
@@ -1958,7 +1958,7 @@ fn identifier_at<'a>(node: Node<'a>, span: Span, mut twin: u8) -> Option<VNode<'
     found
 }
 
-fn of_es_node<'a>(file: &'a File<'a>, node: VNode<'a>) -> OfNode {
+fn from_es_node<'a>(file: &'a File<'a>, node: VNode<'a>) -> OfNode {
     let (node_type, span) = node.type_and_span();
     let names = Some((node_type.name(), node_type.exit_name()));
     match node.base() {
@@ -2043,8 +2043,9 @@ impl<'s> Order<'s> {
             When::AfterTheEnd => (6 << 33, 0, end),
             When::Last => ((7 << 33) | longer_first, 0, 0),
         };
-        let of_listener = matches!(visit.when, When::Entering | When::Leaving | When::AtTheEnd);
-        let selector = visit.selector.filter(|_| of_listener);
+        let is_from_listener =
+            matches!(visit.when, When::Entering | When::Leaving | When::AtTheEnd);
+        let selector = visit.selector.filter(|_| is_from_listener);
         Order {
             place,
             nesting,

@@ -2102,7 +2102,7 @@ pub(super) fn write<'t, 'a>(
     configured: &'t ConfiguredGlobals,
     out: &mut Vec<u8>,
 ) {
-    if !offsets.is_of_component() {
+    if !offsets.is_in_component() {
         return write_with(file, offsets, numbered, configured, &[], out);
     }
     // `getGlobalsForSvelte` runs before the parser infers runes from the finished AST.
@@ -2146,7 +2146,7 @@ fn write_with<'t, 'a>(
         virtual_from: u32::MAX,
     };
     let mut svelte = None;
-    let listed = match offsets.is_of_component() {
+    let listed = match offsets.is_in_component() {
         true => {
             let mut collected = builder.collect_svelte(file);
             let listed = std::mem::take(&mut collected.listed);
