@@ -37,7 +37,7 @@ fn number(severity: Severity) -> Json {
 /// Returns `None` if only running the config file itself can produce the config.
 pub(super) fn build(parts: &Parts) -> Option<Configuration> {
     let on = || parts.rules.iter().filter(|it| it.severity != Severity::Off);
-    // A comment that only gives a severity turns a rule on with the options that it is off with.
+    // A comment that only sets a severity turns a rule on with the options it's off with.
     let said =
         || (parts.rules.iter()).filter(|it| it.severity != Severity::Off || !it.options.is_empty());
     // A parser nested in another parser's options is serialized as its name.
@@ -81,7 +81,7 @@ pub(super) fn build(parts: &Parts) -> Option<Configuration> {
                 false => continue,
             }
         };
-        // A comment can turn on a rule that is off here. Of a plugin that only the configuration has, it is found there.
+        // A comment can turn on a rule that's off here. For a plugin that only the config has, the rule is found there.
         let is_in_configuration =
             location.get(b"module").is_none() && location.get(b"rules").is_none();
         is_needed |= is_in_configuration && !parts.linter.no_inline_config;

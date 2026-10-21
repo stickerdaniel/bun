@@ -79,7 +79,7 @@ impl<'a, T: Handle<'a>> List<'a, T> {
         }
     }
 
-    /// The elements, with those that the view of the file hides.
+    /// The elements, including the ones the file's view hides.
     #[inline]
     pub fn with_hidden(self) -> Iter<'a, T> {
         Iter {
@@ -145,8 +145,8 @@ impl<'a, T: Handle<'a> + Spanned> List<'a, T> {
         from
     }
 
-    /// The whole list, or if it's long and `offset` is given, only the last element that starts at or before `offset`. With
-    /// the elements that the view of the file hides, whose children take their place.
+    /// The whole list, or if it's long and `offset` is given, only the last element that starts at or before `offset`.
+    /// Includes the elements that the file's view hides, whose children take their place.
     #[inline]
     pub(super) fn near(self, offset: Option<u32>) -> Iter<'a, T> {
         match offset {
@@ -243,7 +243,7 @@ pub struct Iter<'a, T> {
     back: u32,
     /// True if some elements may be synthesized from JSDoc comments or hidden by the file's view. Those are skipped.
     skips_synthetic: bool,
-    /// Those that the view hides are not skipped.
+    /// True if the elements the view hides aren't skipped.
     keeps_hidden: bool,
 }
 

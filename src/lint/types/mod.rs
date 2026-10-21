@@ -547,7 +547,7 @@ pub fn with_file_and_modules<R>(
     with_file_besides(checker, file, path, language, read_library, &besides, then)
 }
 
-/// What a file of [`with_file_besides`] is given before it is linted.
+/// What a file of [`with_file_besides`] gets before it's linted.
 struct Besides<'c> {
     modules: Option<&'c dyn crate::modules::Modules>,
     formatter: Option<&'c dyn crate::formats::Formats>,
@@ -591,7 +591,7 @@ fn with_file_besides<R>(
     }))
 }
 
-/// What the file of the program that types are checked in of a component of Svelte is besides.
+/// Extra information about the type-checked program file of a Svelte component.
 #[derive(Copy, Clone)]
 pub struct OfComponent<'c> {
     /// What rules see of the program: [`File::view`].

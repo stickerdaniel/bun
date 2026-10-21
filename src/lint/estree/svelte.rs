@@ -1,14 +1,14 @@
-//! The ESTree of a component of Svelte as svelte-eslint-parser 1.9 makes it, for the rules of JavaScript plugins: the nodes of
-//! the component ([`crate::ast::svelte`]) with the nodes of its program in them where the component has code.
+//! A Svelte component's ESTree as svelte-eslint-parser 1.9 builds it, for JavaScript plugin rules: the component's
+//! nodes ([`crate::ast::svelte`]) with its program's nodes inside them wherever the component has code.
 //!
-//! Its root is [`VNode::svelte_program`]. A node of the component is `(File, Part::Svelte(id))`. Code is the nodes that the
-//! program has where it is written ([`File::svelte_code_roots`]), each node once, so that the tree and the scopes have the same
-//! objects. What the program has around code is no node here: the parent of the outermost node of code is the node of the
-//! component that has the code ([`VNode::parent_in_component`]). The parameters of `generics` are `TSTypeParameter`s made of
-//! the aliases that the program declares for them (`Part::Generic`).
+//! Its root is [`VNode::svelte_program`]. A component node is `(File, Part::Svelte(id))`. Code consists of the nodes
+//! the program has at the code's source position ([`File::svelte_code_roots`]), each node once, so the tree and the
+//! scopes share the same objects. What the program has around code isn't a node here: the outermost code node's parent
+//! is the component node that has the code ([`VNode::parent_in_component`]). The parameters of `generics` are
+//! `TSTypeParameter`s built from the aliases the program declares for them (`Part::Generic`).
 //!
-//! The nodes of the component have their ranges in the component ([`VNode::is_of_component`]), those of the program in the
-//! program: what writes them out maps those through the [view](crate::ast::view::View).
+//! Component nodes have ranges in the component ([`VNode::is_of_component`]), and program nodes in the program. The
+//! serializer maps the latter through the [view](crate::ast::view::View).
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -22,7 +22,7 @@ use crate::ast::{File, Node, StmtKind};
 use crate::span::Span;
 use bun_core::strings;
 
-/// `type` of a node of the component.
+/// A component node's `type`.
 pub(super) fn svelte_type(tag: SvelteTag) -> NodeType {
     use NodeType::*;
     match tag {
@@ -65,19 +65,19 @@ pub(super) fn svelte_type(tag: SvelteTag) -> NodeType {
     }
 }
 
-/// Whether nodes of `node_type` are only in the ESTree of a component.
+/// True if nodes of `node_type` only exist in a component's ESTree.
 pub(crate) fn is_svelte_type(node_type: NodeType) -> bool {
     node_type.name().starts_with("Svelte")
 }
 
 impl<'a> VNode<'a> {
-    /// The `Program` of svelte-eslint-parser, of the component that `file` is the program of.
+    /// svelte-eslint-parser's `Program` for the component whose program is `file`.
     #[inline]
     pub(crate) fn svelte_program(file: &'a File<'a>) -> VNode<'a> {
         VNode::new(file, Part::Svelte(0))
     }
 
-    /// The node `id` of the component that `file` is the program of.
+    /// The node `id` of the component whose program is `file`.
     #[inline]
     pub(crate) fn of_svelte(file: &'a File<'a>, id: SvelteId) -> VNode<'a> {
         VNode::new(file, Part::Svelte(id.0))
@@ -89,7 +89,7 @@ impl<'a> VNode<'a> {
         VNode::new(statement, Part::Catch)
     }
 
-    /// The node of the component that it is.
+    /// The component node it is.
     pub(crate) fn svelte(self) -> Option<SvelteNode<'a>> {
         match self.part {
             Part::Svelte(id) => self.file().svelte_node(SvelteId(id)),
@@ -97,13 +97,14 @@ impl<'a> VNode<'a> {
         }
     }
 
-    /// Its range is in the component, not in the program: it is a node of the component, or a parameter of `generics`.
+    /// True if its range is in the component instead of the program: it's a component node, or a parameter of
+    /// `generics`.
     #[inline]
     pub(crate) fn is_of_component(self) -> bool {
         matches!(self.part, Part::Svelte(_) | Part::Generic)
     }
 
-    /// ESTree's `parent` in the tree of [`VNode::svelte_program`], where the file is the program of a component. Otherwise
+    /// ESTree's `parent` in the tree of [`VNode::svelte_program`], if the file is a component's program. Otherwise
     /// [`VNode::parent`].
     pub(crate) fn parent_in_component(self) -> Option<VNode<'a>> {
         if self.file().svelte().is_none() {
@@ -127,7 +128,7 @@ impl<'a> VNode<'a> {
     }
 }
 
-/// The parent of a node of the component, of the key of a shorthand attribute and of a parameter of `generics`.
+/// The parent of a component node, of a shorthand attribute's key, and of a parameter of `generics`.
 pub(super) fn parent<'a>(v: VNode<'a>) -> Option<VNode<'a>> {
     let file = v.file();
     match v.part {
@@ -143,7 +144,7 @@ pub(super) fn parent<'a>(v: VNode<'a>) -> Option<VNode<'a>> {
 }
 
 impl<'a> VNode<'a> {
-    /// The `SvelteGenericsDirective` that the parameter of `generics` `self` is in.
+    /// The `SvelteGenericsDirective` that contains `self`, a parameter of `generics`.
     fn svelte_parent_of_generic(self) -> Option<VNode<'a>> {
         let file = self.file();
         let (_, _, owner, _) = file.svelte()?.code(code_of(self)?)?;
@@ -151,13 +152,13 @@ impl<'a> VNode<'a> {
     }
 }
 
-/// The piece of code of the component that the node `v` of the program is in.
+/// The component's piece of code that contains the program node `v`.
 fn code_of(v: VNode<'_>) -> Option<CodeId> {
     let file = v.file();
     let (component, view) = (file.svelte()?, file.view()?);
     let span = match v.part {
         Part::Svelte(_) => return None,
-        // The alias is glue: its name is the parameter.
+        // The alias is glue, and its name is the parameter.
         Part::Generic => VNode::new(v.base, Part::Name).span(),
         _ => v.span(),
     };
@@ -165,8 +166,8 @@ fn code_of(v: VNode<'_>) -> Option<CodeId> {
     component.code_at(Span::new(start, start + span.len()))
 }
 
-/// The node that the outermost nodes of `code` are in: the node of the component that has the code, or for a parameter of
-/// `generics` its `TSTypeParameter`.
+/// The node that contains the outermost nodes of `code`: the component node that has the code, or for a parameter of
+/// `generics`, its `TSTypeParameter`.
 fn owner_of_code<'a>(file: &'a File<'a>, code: CodeId) -> Option<VNode<'a>> {
     let (_, kind, owner, _) = file.svelte()?.code(code)?;
     if kind == CodeKind::TypeParameters {
@@ -180,8 +181,8 @@ fn owner_of_code<'a>(file: &'a File<'a>, code: CodeId) -> Option<VNode<'a>> {
     Some(VNode::new(file, Part::Svelte(owner.0)))
 }
 
-/// What the root `root` of code of `kind` is in the tree. `None`: no node of its own, as the constraint of a parameter of
-/// `generics`, which is in its `TSTypeParameter`.
+/// The tree node for the root `root` of code of `kind`. `None` if it's not a node of its own, like the constraint of a
+/// `generics` parameter, which is in its `TSTypeParameter`.
 fn of_root(root: Root<'_>, kind: CodeKind) -> Option<VNode<'_>> {
     match (root, kind) {
         (Root::NameOf(Node::Stmt(alias)), CodeKind::TypeParameters) => {
@@ -193,7 +194,7 @@ fn of_root(root: Root<'_>, kind: CodeKind) -> Option<VNode<'_>> {
     }
 }
 
-/// The outermost of the nodes of the ESTree that are made of `node`.
+/// The outermost of the ESTree nodes built from `node`.
 fn outermost(node: Node<'_>) -> Option<VNode<'_>> {
     match node {
         Node::Stmt(statement) => return Some(VNode::from_stmt(statement)),
@@ -211,26 +212,26 @@ fn outermost(node: Node<'_>) -> Option<VNode<'_>> {
     found
 }
 
-// ───────────────────────────── the fields ─────────────────────────────
+// ───────────────────────────── fields ─────────────────────────────
 
-/// The node of the component that `v` is.
+/// The component node that `v` is.
 #[inline]
 pub(super) fn svelte_node<'a>(v: VNode<'a>) -> Option<SvelteNode<'a>> {
     v.svelte()
 }
 
-/// `flag` of `v`, if it is of one of `kinds`: otherwise it has no such field.
+/// `v`'s `flag`, if it's one of `kinds`. Otherwise it has no such field.
 pub(super) fn flag_of(v: VNode<'_>, kinds: &[SvelteKind], flag: SvelteFlags) -> Option<bool> {
     let node = v.svelte()?;
     kinds.contains(&node.kind()).then(|| node.has(flag))
 }
 
-/// The first child that has `role`: a node of the component, or the outermost node of its code.
+/// The first child with `role`: a component node, or the outermost node of its code.
 pub(super) fn child<'a>(v: VNode<'a>, role: Role) -> Option<VNode<'a>> {
     children(v, role).flatten().next()
 }
 
-/// The children that have `role`, in order.
+/// The children with `role`, in order.
 pub(super) fn children<'a>(v: VNode<'a>, role: Role) -> Nodes<'a> {
     match v.svelte() {
         Some(node) => Nodes::svelte(Children::new(node, role)),
@@ -238,8 +239,8 @@ pub(super) fn children<'a>(v: VNode<'a>, role: Role) -> Nodes<'a> {
     }
 }
 
-/// The blocks whose children svelte-eslint-parser trims: no text of white space at either end, and the text at either end
-/// without white space there (`trimChildren`).
+/// The blocks whose children svelte-eslint-parser trims: no whitespace text at either end, and the texts at either end
+/// without whitespace there (`trimChildren`).
 const TRIMS: [SvelteTag; 5] = [
     SvelteTag::IfBlock,
     SvelteTag::ElseBlock,
@@ -248,8 +249,8 @@ const TRIMS: [SvelteTag; 5] = [
     SvelteTag::SnippetBlock,
 ];
 
-/// Of [`SvelteNode::children`] of `node`, by their places, those of its `children` that are in the tree: all of them, but in a
-/// block that trims them ([`TRIMS`]) from the first to the last that is no text of white space.
+/// The indices in `node`'s [`SvelteNode::children`] of its `children` that are in the tree: all of them, except in a
+/// block that trims them ([`TRIMS`]), where it's from the first to the last that isn't a whitespace text.
 fn kept(node: SvelteNode<'_>) -> std::ops::Range<u32> {
     let count = node.children().count() as u32;
     if !TRIMS.contains(&node.tag()) {
@@ -272,16 +273,16 @@ fn kept(node: SvelteNode<'_>) -> std::ops::Range<u32> {
     at..end
 }
 
-/// The children of a node of the component that have one role, as [`Nodes`] goes through them.
+/// A component node's children in one role, as [`Nodes`] iterates them.
 #[derive(Copy, Clone)]
 pub(super) struct Children<'a> {
     node: SvelteNode<'a>,
     role: Role,
     /// The next child of `node`.
     at: u32,
-    /// The next root of the code at `at - 1`, if that is code.
+    /// The next root of the code at `at - 1`, if that's code.
     root: u32,
-    /// Where the children with `role` that are not left out end.
+    /// The end of the children with `role` that aren't left out.
     end: u32,
 }
 
@@ -344,9 +345,9 @@ impl<'a> Children<'a> {
 
 // ───────────────────────────── text ─────────────────────────────
 
-/// Where svelte-eslint-parser has the `HTMLText` tokens of the texts of the markup and of the values of attributes in the
-/// component: a token for each run of white space and each run of what is none, of each text that is in its tree
-/// (`extractTextTokens`). Not those of `<style>`, which is one token. In the order of the component.
+/// The component spans of svelte-eslint-parser's `HTMLText` tokens for markup texts and attribute values: one token per
+/// whitespace run and per non-whitespace run, for each text in its tree (`extractTextTokens`). Excludes `<style>`,
+/// which is one token. In component order.
 pub(crate) fn svelte_text_tokens<'a>(file: &'a File<'a>) -> Vec<Span> {
     let Some(component) = file.svelte() else {
         return Vec::new();
@@ -385,8 +386,8 @@ pub(crate) fn svelte_text_tokens<'a>(file: &'a File<'a>) -> Vec<Span> {
     out
 }
 
-/// The numbers of the texts that are not in the tree, in order: those of white space at either end of the children of a block
-/// that trims them.
+/// The indices of the texts that aren't in the tree, in order: the whitespace texts at either end of a trimming block's
+/// children.
 fn left_out_texts<'a>(file: &'a File<'a>, component: &Component) -> Vec<u32> {
     let mut out = Vec::new();
     for id in TRIMS.into_iter().flat_map(|tag| component.ids_of(tag)) {
@@ -406,7 +407,7 @@ fn left_out_texts<'a>(file: &'a File<'a>, component: &Component) -> Vec<u32> {
     out
 }
 
-/// `value` of a `SvelteText`, a `SvelteLiteral` or a `SvelteHTMLComment`.
+/// The `value` of a `SvelteText`, a `SvelteLiteral` or a `SvelteHTMLComment`.
 pub(super) fn text_value<'a>(v: VNode<'a>) -> Option<&'a [u8]> {
     let node = v.svelte()?;
     let component = v.file().svelte()?;
@@ -420,7 +421,7 @@ pub(super) fn text_value<'a>(v: VNode<'a>) -> Option<&'a [u8]> {
     }
 }
 
-/// The values of the texts of the component that are not as written: decoded, or trimmed.
+/// The values of the component's texts that differ from the source text: decoded, or trimmed.
 fn values_of<'a>(file: &'a File<'a>, component: &Component) -> Box<[Option<Box<[u8]>>]> {
     let mut values: Vec<Option<Box<[u8]>>> = Vec::new();
     let set = |values: &mut Vec<Option<Box<[u8]>>>, id: SvelteId, value: Box<[u8]>| {
@@ -447,7 +448,7 @@ fn values_of<'a>(file: &'a File<'a>, component: &Component) -> Box<[Option<Box<[
             }
         }
     }
-    // The first and the last child that a block keeps lose their white space at that end, if they are texts.
+    // A block's first and last kept child lose their whitespace at that end, if they're texts.
     for id in TRIMS.into_iter().flat_map(|tag| component.ids_of(tag)) {
         let Some(block) = file.svelte_node(id) else {
             continue;
@@ -486,7 +487,7 @@ fn is_blank_node(node: SvelteNode<'_>) -> bool {
     node.tag() == SvelteTag::Text && is_blank_text(node.text())
 }
 
-/// `data.trim() === ""` of a text, as Svelte decodes it.
+/// A text's `data.trim() === ""`, as Svelte decodes it.
 fn is_blank_text(raw: &[u8]) -> bool {
     strings::trim_js_whitespace(&decode_character_references(raw, false)).is_empty()
 }
@@ -499,7 +500,7 @@ pub(super) fn generic_span(v: VNode<'_>) -> Option<Span> {
     Some(file.svelte()?.code(code_of(v)?)?.0)
 }
 
-/// The alias that the program declares for the parameter `v` of `generics`.
+/// The alias the program declares for the `generics` parameter `v`.
 fn alias<'a>(v: VNode<'a>) -> Option<crate::ast::Alias<'a>> {
     match v.stmt()?.kind() {
         StmtKind::TypeAlias(alias) => Some(alias),
@@ -507,14 +508,14 @@ fn alias<'a>(v: VNode<'a>) -> Option<crate::ast::Alias<'a>> {
     }
 }
 
-/// `constraint` of a parameter of `generics`: the type of its alias, unless that is made up.
+/// A `generics` parameter's `constraint`: its alias's type, unless that's synthesized.
 pub(super) fn generic_constraint<'a>(v: VNode<'a>) -> Option<VNode<'a>> {
     let ty = alias(v)?.ty();
     let view = v.file().view()?;
     view.is_copy(ty.span().start).then(|| VNode::from_type(ty))
 }
 
-/// `default` of a parameter of `generics`: the type that the program copies of it into the alias of the default.
+/// A `generics` parameter's `default`: the copy of it that the program puts in the default's alias.
 pub(super) fn generic_default<'a>(v: VNode<'a>) -> Option<VNode<'a>> {
     let file = v.file();
     let code = code_of(v)?;
@@ -527,7 +528,7 @@ pub(super) fn generic_default<'a>(v: VNode<'a>) -> Option<VNode<'a>> {
         })
 }
 
-/// Whether the parameter `v` of `generics` is written with `keyword` before its name: `const`, `in`, `out`.
+/// True if the `generics` parameter `v` is written with `keyword` before its name: `const`, `in`, `out`.
 pub(super) fn generic_has(v: VNode<'_>, keyword: &[u8]) -> bool {
     let (Some(span), Some(component)) = (generic_span(v), v.file().svelte()) else {
         return false;

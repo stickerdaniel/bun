@@ -35,13 +35,13 @@ pub struct Diagnostic {
     /// True if ESLint was given a position instead of a range, so it reports no `endLine` or `endColumn`.
     pub has_no_end: bool,
     pub when: When,
-    /// Of the node that ESLint's listener was called with: how many of its ancestors have its range, which it enters before it.
-    /// `None`: not known.
+    /// For the node ESLint's listener was called with: how many of its ancestors have its range, which ESLint enters
+    /// before it. `None` if unknown.
     pub nesting: Option<u8>,
-    /// Of that node: how many children of its parent that ESLint visits before it have its range, as the key of `{a}` for the
-    /// value.
+    /// For that node: how many of its parent's children that ESLint visits before it have its range, like the key of
+    /// `{a}` for the value.
     pub twin: u8,
-    /// What the listener that reported it was called with. Only the merge with what another linter reports reads it.
+    /// What the reporting listener was called with. Only merging with another linter's reports reads it.
     pub listener: Listener,
     pub details: Option<Box<Details>>,
     /// oxlint's extra texts (help, label, note), unless `details` already has them. The ones with placeholders are
@@ -49,7 +49,7 @@ pub struct Diagnostic {
     pub constant_help: Option<Help>,
     pub fix: Option<Fix>,
     pub suggestions: Vec<Suggestion>,
-    /// What text `span`, the fix, the suggestions and the labels are in.
+    /// The text that `span`, the fix, the suggestions and the labels are in.
     pub domain: Domain,
 }
 
@@ -91,28 +91,28 @@ impl Details {
     }
 }
 
-/// What ESLint calls the listener with that a report stands for, and when: where its traversal is when the report is made. The
-/// linter sets it as it calls a listener (the node of `On`, `enter`, `exit`, `svelte_node`), the steps of a code path as a rule
-/// goes through them, and [`Report::listened_on`]. What another linter reports at one place is put among these by it
-/// ([`runner::listener_key`](crate::runner::listener_key)).
+/// What ESLint calls the listener a report stands for with, and when: the position of its traversal when the report is
+/// created. The linter sets it when it calls a listener (the node of `On`, `enter`, `exit`, `svelte_node`), when a rule
+/// steps through a code path, and in [`Report::listened_on`]. It orders another linter's reports at one position among
+/// these ([`runner::listener_key`](crate::runner::listener_key)).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listener {
     pub(crate) node: Listened,
     pub(crate) phase: Phase,
 }
 
-/// The node that a listener is called with.
+/// The node a listener is called with.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Listened {
-    /// In `finish`, or with what is no node: a symbol, a literal.
+    /// In `finish`, or with something that isn't a node: a symbol, a literal.
     #[default]
     Unknown,
-    /// The ESTree node that ESLint has where this node of the program is, a function for a `Func`.
+    /// The ESTree node ESLint has at this program node's position, a function for a `Func`.
     Node(Packed),
-    /// A node of the ESTree that the node of the program is made of: [`EsNode`](crate::selector::EsNode).
+    /// A node of the ESTree built from the program node: [`EsNode`](crate::selector::EsNode).
     Es(crate::estree::PackedVNode),
-    /// The `Identifier` of that ESTree that an [`Identifier`](crate::ast::identifiers::Identifier) is: of the node, its range,
-    /// and how many before it have that range.
+    /// The `Identifier` in that ESTree that an [`Identifier`](crate::ast::identifiers::Identifier) is: its node, its
+    /// range, and how many before it have that range.
     Identifier(Packed, Span, u8),
     Svelte(crate::ast::svelte::SvelteId),
 }
@@ -125,7 +125,7 @@ pub(crate) enum Phase {
     AsReported,
     Entering,
     Leaving,
-    /// A listener of an event of a code path, which has no selector: when ESLint emits it.
+    /// A code path event listener, which has no selector: when ESLint emits the event.
     Event(When),
 }
 
@@ -163,10 +163,10 @@ pub(crate) struct Sink {
     pub(crate) thrown: RefCell<Option<Thrown>>,
     /// [`File::jest_calls_in_oxlint_order`]
     pub(crate) jest_calls_in_oxlint_order: OnceCell<Box<[(Span, u32)]>>,
-    /// The listener that is being called: what a report gets as its [`Diagnostic::listener`].
+    /// The listener being called, which a report gets as its [`Diagnostic::listener`].
     pub(crate) listening: Cell<Listener>,
-    /// Whether the runner notes [`Sink::listening`] for each listener that it calls: only where what is reported is merged
-    /// with what another linter reports, or with what was reported before.
+    /// True if the runner records [`Sink::listening`] for each listener it calls: only where reports are merged with
+    /// another linter's reports, or with earlier reports.
     pub(crate) notes_listeners: Cell<bool>,
     /// True if a rule has requested [`File::modules`], so the file may be linted again.
     pub(crate) has_requested_modules: Cell<bool>,
@@ -188,7 +188,7 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// The same claim with its node at other places: those in the file that the linted text was made of.
+    /// The same claim with its node at other positions: the ones in the file the linted text was built from.
     pub fn moved(self, place: impl Fn(u32) -> u32) -> Claim {
         Claim {
             start: place(self.start),
@@ -242,7 +242,7 @@ pub(crate) struct Thrown {
     pub(crate) rule: u16,
     /// `None` if it's thrown before ESLint reaches any node, outside the rule's code.
     pub(crate) at: Option<u32>,
-    /// While ESLint makes the rule (`create`): see [`Cx::throw_on_creation`].
+    /// True while ESLint creates the rule (`create`): see [`Cx::throw_on_creation`].
     pub(crate) on_creation: bool,
     /// `error.name`
     pub(crate) name: &'static str,
@@ -344,9 +344,9 @@ impl<'a, R: Rule> Cx<'a, R> {
         });
     }
 
-    /// Does what `throw new Error(message)` does in `create` of a JavaScript rule, which ESLint calls before it comes to a node:
-    /// with an ESLint config the run ends with `Error while loading rule '<id>': message`. A rule whose `start` finds such a
-    /// problem keeps it in its state and calls this from its first listener or `finish`.
+    /// Does what `throw new Error(message)` does in a JavaScript rule's `create`, which ESLint calls before it visits
+    /// any node: with an ESLint config the run ends with `Error while loading rule '<id>': message`. A rule whose
+    /// `start` finds such a problem keeps it in its state and calls this from its first listener or `finish`.
     #[cold]
     pub fn throw_on_creation(&self, message: impl Into<Vec<u8>>) {
         let mut thrown = self.base.file.sink.thrown.borrow_mut();
@@ -526,7 +526,7 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Reports only where it starts: ESLint's `loc` is a `{ line, column }` and not a range.
+    /// Reports only the start: ESLint's `loc` is a `{ line, column }` instead of a range.
     pub fn without_end(mut self) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic {
             diagnostic.has_no_end = true;
@@ -604,9 +604,9 @@ impl<'a> Report<'a> {
         self
     }
 
-    /// The original reports this from its listener of the type of `node`, on leaving it if `on_exit`, where this rule listens to
-    /// another node. Only where it is among what another linter reports depends on it: the order of what this rule reports
-    /// stays.
+    /// The original reports this from its listener for `node`'s type, on leaving it if `on_exit`, where this rule
+    /// listens to another node. It only affects where this report goes among another linter's reports. The order of
+    /// this rule's own reports stays.
     pub fn listened_by(mut self, node: impl Spanned, on_exit: bool) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic
             && let Some(node) = node.packed_node()
@@ -620,8 +620,8 @@ impl<'a> Report<'a> {
         self
     }
 
-    /// The original reports this from its listener of `key`, a selector of esquery, which ESLint calls with `node`. Only where
-    /// it is among what another linter reports depends on it.
+    /// The original reports this from its listener for `key`, an esquery selector, which ESLint calls with `node`. It
+    /// only affects where this report goes among another linter's reports.
     pub fn listened_as(mut self, node: crate::selector::EsNode<'_>, key: &[u8]) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic {
             let phase = match key.ends_with(b":exit") {
@@ -637,8 +637,8 @@ impl<'a> Report<'a> {
         self
     }
 
-    /// [`Report::listened_as`] with the node of ESLint's tree that is `identifier`, which is only looked for where reports at
-    /// one place are put in order or merged.
+    /// [`Report::listened_as`] with the ESLint tree node that `identifier` is, which is only looked up when reports at
+    /// one position are ordered or merged.
     pub fn listened_as_identifier(mut self, identifier: Identifier<'_>, key: &[u8]) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic {
             let phase = match key.ends_with(b":exit") {
@@ -657,9 +657,9 @@ impl<'a> Report<'a> {
         self
     }
 
-    /// The original reports this from its listener of `key`, which ESLint calls with `node`: a node of its tree of a component
-    /// that is neither of the program nor of [`crate::ast::svelte`], as the name of a type parameter of `generics`. Only where
-    /// it is among what another linter reports depends on it.
+    /// The original reports this from its listener for `key`, which ESLint calls with `node`: a node in its component
+    /// tree that's neither a program node nor in [`crate::ast::svelte`], like a `generics` type parameter's name. It
+    /// only affects where this report goes among another linter's reports.
     pub fn listened_in_component(mut self, node: impl Spanned, key: &[u8]) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic {
             let phase = match key.ends_with(b":exit") {
@@ -722,8 +722,8 @@ impl<'a> Report<'a> {
         self
     }
 
-    /// The original reports this when the code path of the program ends, which ESLint has after every listener of
-    /// `Program:exit`.
+    /// The original reports this when the program's code path ends, which ESLint does after every `Program:exit`
+    /// listener.
     pub fn after_the_end(mut self) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic {
             diagnostic.when = When::AfterTheEnd;

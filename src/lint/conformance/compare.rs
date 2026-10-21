@@ -8,8 +8,8 @@ use bun_lint::runner::RuleEntry;
 use bun_lint::utils::sort;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// What is reported about a component: the messages, those that comments suppress, and the code after all passes of fixes,
-/// if they change it.
+/// The reports for a component: the messages, the ones comments suppress, and the code after all fix passes, if they
+/// change it.
 pub struct Linted {
     pub messages: Vec<LintMessage>,
     pub suppressed: Vec<LintMessage>,
@@ -341,8 +341,8 @@ pub(crate) fn oxlint_problem(
 /// A message as [`Reported`] has it, with its severity and how and why each comment suppresses it.
 type Judged = (Reported, u32, Vec<BString>);
 
-/// What is wrong with what is reported about a component: [`problem_of`], where `output` is the code after all passes of fixes,
-/// then the messages with their severities, then the suppressed messages, as sets, the same fields of each.
+/// What's wrong with the reports for a component: [`problem_of`], where `output` is the code after all fix passes, then
+/// the messages with their severities, then the suppressed messages, compared as sets with the same fields each.
 pub(crate) fn problem_of_component(
     entry: &'static RuleEntry,
     code: &[u8],

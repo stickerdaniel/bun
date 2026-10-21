@@ -121,13 +121,13 @@ pub(super) fn typescript_in_javascript<'a>(file: &'a File<'a>) -> Option<SyntaxE
     })
 }
 
-/// Where acorn throws at the first thing that only TypeScript has in `file`, which is JavaScript. Svelte gives the JavaScript
+/// Where acorn throws at the first TypeScript-only syntax in `file`, which is JavaScript. Svelte passes the JavaScript
 /// in its markup to acorn piece by piece.
 pub fn acorn_stops_at_typescript<'a>(file: &'a File<'a>) -> Option<u32> {
     typescript_stops(file, false)
 }
 
-/// `allows_modifiers`: see [`Checks::typescript_syntax`].
+/// For `allows_modifiers`, see [`Checks::typescript_syntax`].
 fn typescript_stops<'a>(file: &'a File<'a>, allows_modifiers: bool) -> Option<u32> {
     if file.hir.diagnostics.is_empty() {
         return None;

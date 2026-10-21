@@ -36,8 +36,7 @@ pub(crate) enum ReferenceSite {
     JsxName(ExprId),
     /// The name in the first declaration of the variable at this index, for JSX's implicit use of `React`.
     Declaration(u32),
-    /// The same, for a use that a file of another language makes where nothing is written:
-    /// [`Adjustment::Add`].
+    /// Same, for a use that a file in another language adds with no source text: [`Adjustment::Add`].
     Restored(u32),
 }
 
@@ -1315,7 +1314,7 @@ impl<'f> Collector<'f, '_> {
             Adjustment::Add { at, read, write } => Some((at, read, write)),
             _ => None,
         });
-        // The first variable that is declared at each place.
+        // The first variable declared at each position.
         let mut first_at: Vec<(u32, u32)> = Vec::new();
         if view
             .adjustments()
@@ -1464,7 +1463,7 @@ fn is_component_name(name: &[u8]) -> bool {
     }
 }
 
-/// `HAS_READ`, `HAS_WRITE`, `HAS_MODIFYING_WRITE`, as far as `it` makes them.
+/// `HAS_READ`, `HAS_WRITE`, `HAS_MODIFYING_WRITE`, as far as `it` sets them.
 #[inline(always)]
 fn marks_of(it: &RawReference) -> u32 {
     (u32::from(it.flags.contains(ReferenceFlags::READ)) * HAS_READ)
@@ -1472,8 +1471,9 @@ fn marks_of(it: &RawReference) -> u32 {
         | (u32::from(it.flags.is_modifying()) * HAS_MODIFYING_WRITE)
 }
 
-/// Takes the references at the places of [`Adjustment::Hide`] out of the groups of their variables, and marks those variables
-/// again. `places` are sorted. `groups` and `starts` are those of `group_by`, `marks` one for each variable.
+/// Removes the references at the [`Adjustment::Hide`] positions from their variables' groups, and recomputes those
+/// variables' marks. `places` are sorted. `groups` and `starts` are `group_by`'s, and `marks` has one entry per
+/// variable.
 fn hide(
     all: &[RawReference],
     places: &[u32],
@@ -1509,8 +1509,8 @@ fn hide(
     *starts = kept_starts;
 }
 
-/// Makes the references at `at` in `all`, which is in source order, write as well as read, as svelte-eslint-parser makes
-/// those of `bind:`: [`Adjustment::ReadWrite`]. `marks`: one for each variable.
+/// Makes the references at `at` in `all`, which is in source order, write as well as read, as svelte-eslint-parser does
+/// for `bind:`: [`Adjustment::ReadWrite`]. `marks` has one entry per variable.
 fn read_and_write(all: &mut [RawReference], at: u32, marks: &mut [u32]) {
     let first = all.partition_point(|it| it.pos < at);
     for it in all.get_mut(first..).unwrap_or_default() {

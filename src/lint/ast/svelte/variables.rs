@@ -1,30 +1,32 @@
-//! The variables of a component as svelte-eslint-parser 1.9's scope manager has them, which rules of eslint-plugin-svelte read:
-//! [`File::svelte_variables`]. Made once for each program of a component, the first time it is asked for, of the scopes,
-//! symbols and references of the program. Of a file that is no component, such as a `.svelte.js` file, it is ESLint's.
+//! A component's variables as svelte-eslint-parser 1.9's scope manager has them, which eslint-plugin-svelte's rules
+//! read: [`File::svelte_variables`]. Built once per component program, on first use, from the program's scopes, symbols
+//! and references. For a file that isn't a component, such as a `.svelte.js` file, they're ESLint's.
 //!
-//! The program declares and refers to more than the component does, and less (`ast/svelte.rs`, the lowering). The view undoes
-//! that the way svelte-eslint-parser repairs its scopes (`analyze-scope.ts`), so that each variable has what the parser's has:
+//! The program declares and references both more and less than the component does (`ast/svelte.rs`, the lowering). The
+//! view undoes that the way svelte-eslint-parser repairs its scopes (`analyze-scope.ts`), so each variable matches the
+//! parser's:
 //!
-//! - Nothing that only what the lowering makes up declares is a variable, and nothing in it is a reference.
-//! - `analyzeStoreScope`: each `$x` of a store is a reference of `x` that is only read, though it is written. The program has
-//!   a variable `$x`, whose `x` is named in the call that the lowering makes of both. When `$x` is only ever written and
-//!   nothing else refers to `x`, `x` is read where it is first declared. svelte-eslint-parser adds each `$x` but the first a
-//!   second time to the references of `x`, and so does the view.
-//! - The references of a variable are in the order of svelte-eslint-parser's script, not of the component: the scripts, the
-//!   template, the snippets at its top, `generics`; the name of a component after what is in the element
-//!   ([`place_in_script`]). So is which `$x` is the first.
-//! - `analyzeReactiveScope`: what the first `$: x = ..` assigns, and nothing declares, is a variable of the top level with one
-//!   definition, `ComputedVariable`, whose node is the assignment. That reference resolves to it, but the variable does not
-//!   have it; the variable has those of the later ones, which write it.
-//! - `analyzeSnippetsScope`: a snippet that is given to a component is read where it is named.
-//! - `analyzePropsScope`: each variable of the top level that a script without `context="module"` exports with `export let`,
-//!   `export const`, .., or names in `export { .. }`, or that `$props()` gives a default of `$bindable()`, is read and written
-//!   where that names it, once.
-//! - The parameters of blocks and snippets are defined by the node of the component: the `{#each}`, the `{#snippet}`, the
-//!   `{:then}`, the `{:catch}`, the element of a `let:`. The variable of `{@const}` has the `SvelteConstTag` as its parent.
-//! - A class declaration has its name as a second variable in its own scope, the `arguments` of a function is a variable.
+//! - Nothing declared only by synthesized code is a variable, and nothing in synthesized code is a reference.
+//! - `analyzeStoreScope`: each store's `$x` is a read-only reference to `x`, even where it's written. The program has a
+//!   variable `$x`, and the lowering names both `x` and `$x` in one call. If `$x` is only ever written and nothing else
+//!   references `x`, `x` is read where it's first declared. svelte-eslint-parser adds every `$x` except the first to
+//!   `x`'s references a second time, and so does the view.
+//! - A variable's references are in the order of svelte-eslint-parser's script, not the component's: the scripts, the
+//!   template, the snippets at its top, `generics`, and a component's name after the element's content
+//!   ([`place_in_script`]). That order also decides which `$x` is first.
+//! - `analyzeReactiveScope`: an undeclared variable that the first `$: x = ..` assigns is a top-level variable with one
+//!   `ComputedVariable` definition, whose node is the assignment. That reference resolves to it, but the variable
+//!   doesn't list it. It lists the later ones, which write it.
+//! - `analyzeSnippetsScope`: a snippet passed to a component is read where it's named.
+//! - `analyzePropsScope`: each top-level variable that a script without `context="module"` exports with `export let`,
+//!   `export const`, .., or names in `export { .. }`, or that `$props()` gives a `$bindable()` default, is read and
+//!   written once where that names it.
+//! - The parameters of blocks and snippets are defined by the component node: the `{#each}`, the `{#snippet}`, the
+//!   `{:then}`, the `{:catch}`, a `let:`'s element. The `{@const}` variable has the `SvelteConstTag` as its parent.
+//! - A class declaration has its name as a second variable in its own scope, and a function's `arguments` is a
+//!   variable.
 //!
-//! What a variable and a definition of the parser are is that of ESLint ([`crate::semantic`]); what differs is in
+//! The parser's variables and definitions are ESLint's ([`crate::semantic`]). The differences are in
 //! [`SvelteVariable`], [`SvelteDefinition`] and [`SvelteReference`].
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
@@ -45,7 +47,7 @@ const NONE: u32 = u32::MAX;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum DefinitionKind {
     Declared(DeclarationKind),
-    /// What `$: x = ..` assigns: `analyzeReactiveScope`.
+    /// A variable that `$: x = ..` assigns: `analyzeReactiveScope`.
     Computed,
 }
 
@@ -70,13 +72,13 @@ impl DefinitionKind {
     }
 }
 
-/// `def.node` or `def.parent`: a node of the program, or of the component.
+/// `def.node` or `def.parent`: a program node or a component node.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum DefNode<'a> {
     Program(Node<'a>),
     Svelte(SvelteNode<'a>),
-    /// A node of ESLint's tree that is none here, with its `type` and where it is in the component: an
-    /// `ImportDefaultSpecifier`, an `ImportNamespaceSpecifier`, the `TSTypeParameter` of `generics`.
+    /// A node in ESLint's tree that has no counterpart here, with its `type` and its span in the component: an
+    /// `ImportDefaultSpecifier`, an `ImportNamespaceSpecifier`, a `generics` `TSTypeParameter`.
     Other(&'static str, Span),
 }
 
@@ -113,35 +115,35 @@ struct DefinitionData {
     parent: Option<Stored>,
 }
 
-/// Where a reference of the view comes from.
+/// The origin of a view reference.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Origin {
-    /// A reference of the program.
+    /// A program reference.
     Written,
-    /// `$x` of a store, as a reference of `x`: [`analyzeStoreScope`](self).
+    /// A store's `$x`, as a reference to `x`: [`analyzeStoreScope`](self).
     Store,
-    /// The read of a snippet that is given to a component, where it is named.
+    /// The read of a snippet passed to a component, where it's named.
     Snippet,
-    /// The read and write of a prop where it is exported or declared. Its `identifier` is a copy, which is no node of the
-    /// tree.
+    /// The read and write of a prop where it's exported or declared. Its `identifier` is a copy, which isn't a tree
+    /// node.
     Prop,
-    /// The read of a store's variable that only `$x = ..` uses, where it is first declared.
+    /// The read of a store variable that only `$x = ..` uses, where it's first declared.
     MarkedUsed,
 }
 
 struct ReferenceData {
     origin: Origin,
-    /// The reference of the program, or `NONE`.
+    /// The program reference, or `NONE`.
     of_program: u32,
     name: Atom,
-    /// Where the identifier is in the program.
+    /// The identifier's span in the program.
     span: Span,
-    /// Where it starts in the component, by which svelte-eslint-parser sorts references.
+    /// Its start in the component, which svelte-eslint-parser sorts references by.
     key: u32,
     from: u32,
     variable: u32,
     flags: ReferenceFlags,
-    /// It was written and not read before it was made a read of a store: `toBeMarkAsUsedReferences`.
+    /// True if it was written and not read before it became a store read: `toBeMarkAsUsedReferences`.
     was_write_only: bool,
 }
 
@@ -155,7 +157,7 @@ struct VariableData {
     name: Atom,
     scope: u32,
     definitions: Vec<DefinitionData>,
-    /// `variable.references`, in their order: numbers of references.
+    /// `variable.references`, in order, as reference indices.
     references: Vec<u32>,
     is_computed: bool,
 }
@@ -163,26 +165,26 @@ struct VariableData {
 /// See the [module](self).
 #[derive(Default)]
 pub struct ComponentVariables {
-    /// Scope by scope, each in the order of `scope.variables`.
+    /// Grouped by scope, each in `scope.variables` order.
     variables: Vec<VariableData>,
-    /// Where the variables of each scope start in `variables`, and one more.
+    /// The start of each scope's variables in `variables`, plus one end.
     scope_starts: Vec<u32>,
-    /// All references, by where they start in the component.
+    /// All references, sorted by their start in the component.
     references: Vec<ReferenceData>,
-    /// The reference of the view of each reference of the program, or `NONE`.
+    /// The view reference for each program reference, or `NONE`.
     of_program: Vec<u32>,
-    /// The variable of each symbol, or `NONE`.
+    /// The variable for each symbol, or `NONE`.
     of_symbol: Vec<u32>,
-    /// `scope.set`: the variable of a name in a scope.
+    /// `scope.set`: the variable for a name in a scope.
     by_name: FxHashMap<(u32, u32), u32>,
-    /// Where the assignment of each `ComputedVariable` starts, the assignment, and the variable. Sorted.
+    /// The start of each `ComputedVariable`'s assignment, the assignment, and the variable. Sorted.
     computed: Vec<(u32, Packed, u32)>,
-    /// Where each reference comes in svelte-eslint-parser's script: [`SvelteReference::place`].
+    /// Each reference's position in svelte-eslint-parser's script: [`SvelteReference::place`].
     places: Vec<ScriptPlace>,
 }
 
-/// svelte-eslint-parser's `sortedLastIndex` of `key` in a list of `len`, which is sorted by `key_at`, the key of what is at an
-/// index.
+/// svelte-eslint-parser's `sortedLastIndex` of `key` in a list of length `len` sorted by `key_at`, which returns the
+/// key at an index.
 fn sorted_last_index(len: usize, key: u32, key_at: impl Fn(usize) -> u32) -> usize {
     let (mut lower, mut upper) = (0, len);
     while lower < upper {
@@ -197,7 +199,7 @@ fn sorted_last_index(len: usize, key: u32, key_at: impl Fn(usize) -> u32) -> usi
     upper
 }
 
-/// `addReference`: `reference` into `list`, by where it starts.
+/// `addReference`: inserts `reference` into `list`, sorted by start.
 fn add_reference(list: &mut Vec<u32>, references: &[ReferenceData], reference: u32) {
     let key_of = |it: u32| references.get(it as usize).map_or(0, |it| it.key);
     let key_at = |at: usize| list.get(at).map_or(0, |&it| key_of(it));
@@ -205,7 +207,7 @@ fn add_reference(list: &mut Vec<u32>, references: &[ReferenceData], reference: u
     list.insert(index, reference);
 }
 
-/// The names in an object pattern of `$props()` whose default is `$bindable()`, at any depth, each with where it is.
+/// The names in a `$props()` object pattern whose default is `$bindable()`, at any depth, each with its pattern.
 fn bindables<'a>(pattern: Pat<'a>, out: &mut Vec<Pat<'a>>) {
     let is_bindable = |default: Option<Expr<'_>>| {
         (default.and_then(Expr::as_call)).is_some_and(|it| it.callee().is_ident("$bindable"))
@@ -235,7 +237,7 @@ fn bindables<'a>(pattern: Pat<'a>, out: &mut Vec<Pat<'a>>) {
     }
 }
 
-/// Whether svelte-eslint-parser takes `script` for one of the module: it has `context="module"`.
+/// True if svelte-eslint-parser treats `script` as a module script: it has `context="module"`.
 fn is_module_script(script: SvelteNode<'_>) -> bool {
     let attributes = script
         .child(Role::StartTag)
@@ -250,7 +252,7 @@ fn is_module_script(script: SvelteNode<'_>) -> bool {
         })
 }
 
-/// The parts of svelte-eslint-parser's script, in the order in which its scope manager comes to them.
+/// The sections of svelte-eslint-parser's script, in the order its scope manager visits them.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub enum Section {
     #[default]
@@ -262,28 +264,32 @@ pub enum Section {
     Generics,
 }
 
-/// Where svelte-eslint-parser's scope manager comes to a reference in its script: [`SvelteReference::place`]. In this order.
+/// Where svelte-eslint-parser's scope manager reaches a reference in its script: [`SvelteReference::place`]. Ordered
+/// accordingly.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct ScriptPlace {
     pub section: Section,
-    /// In the scripts, where the program has it among its references. After them, where its piece of code is in the
+    /// In the scripts, its index among the program's references. After them, the start of its piece of code in the
     /// component.
     pub at: u32,
-    /// After the scripts, where the program has it among its references.
+    /// After the scripts, its index among the program's references.
     pub then: u32,
 }
 
-/// Where a reference comes in svelte-eslint-parser's script, by which its scope manager makes the references of a variable.
+/// A reference's position in svelte-eslint-parser's script, which decides how its scope manager orders a variable's
+/// references.
 #[derive(Copy, Clone)]
 enum Place {
-    /// In a script, as the program has it.
+    /// In a script, in program order.
     Script,
-    /// In a section after the scripts, at this place of the component. That is where the piece of code starts, in which they
-    /// come as the program has them. The name of a component and `this` of `<svelte:element>` are where the element ends.
+    /// In a section after the scripts, at this component position: the start of the piece of code, within which
+    /// references come in program order. A component's name and `<svelte:element>`'s `this` are placed where the
+    /// element ends.
     At(Section, u32),
 }
 
-/// [`Place`] of the identifier at `at` of the component, `len` long. `snippets`: where the snippets at the top are, in order.
+/// The [`Place`] of the identifier at `at` in the component, `len` bytes long. `snippets` holds the top-level snippets'
+/// spans, in order.
 fn place_in_script<'a>(file: &'a File<'a>, snippets: &[Span], at: u32, len: u32) -> Place {
     let Some(component) = file.svelte() else {
         return Place::Script;
@@ -333,7 +339,7 @@ fn place_in_script<'a>(file: &'a File<'a>, snippets: &[Span], at: u32, len: u32)
 
 impl ComponentVariables {
     fn new<'a>(file: &'a File<'a>) -> ComponentVariables {
-        // A file that is no component has no lowering to undo.
+        // A file that isn't a component has no lowering to undo.
         let view = file.view();
         let hides = |at: u32| view.is_some_and(|it| it.hides(at));
         let is_copy = |at: u32| view.is_some_and(|it| it.is_copy(at));
@@ -342,7 +348,7 @@ impl ComponentVariables {
             of_symbol: vec![NONE; file.symbol_key_limit()],
             ..ComponentVariables::default()
         };
-        // The variables `$x` of stores, and what `x` is: the lowering calls a helper with both, `helper(x, $x)`.
+        // The stores' `$x` variables, and the matching `x`: the lowering calls a helper with both, `helper(x, $x)`.
         let mut store_of: FxHashMap<u32, u32> = FxHashMap::default();
         for statement in file.body().with_hidden() {
             if !hides(statement.span().start) {
@@ -365,7 +371,7 @@ impl ComponentVariables {
                 store_of.insert(store.key() as u32, base.key() as u32);
             }
         }
-        // `$:` statements, by where they start, with their assignments.
+        // `$:` statements, sorted by start, with their assignments.
         let reactive: Vec<(Span, Stmt<'a>, Expr<'a>)> = (file.body().with_hidden())
             .filter(|it| it.is_svelte_reactive())
             .filter_map(|statement| {
@@ -383,7 +389,7 @@ impl ComponentVariables {
         let top = file.top_level_scope();
         for scope in file.scopes() {
             it.scope_starts.push(it.variables.len() as u32);
-            // Each with where its first identifier is in the component, by which `addVariable` sorts.
+            // Each with its first identifier's start in the component, which `addVariable` sorts by.
             let mut list: Vec<(VariableData, u32)> = Vec::new();
             if let Node::Class(class) = scope.node()
                 && let (Some(outer), Some(name)) = (class.symbol(), class.name())
@@ -428,7 +434,8 @@ impl ComponentVariables {
                 list.push((data, first.map_or(0, |it| in_file(it.start))));
             }
             if scope == top {
-                // svelte-eslint-parser adds the computed variables to those of the top level by their first identifiers.
+                // svelte-eslint-parser adds the computed variables to the top-level ones, sorted by their first
+                // identifiers.
                 let (mut declared, computed): (Vec<_>, Vec<_>) =
                     list.into_iter().partition(|it| !it.0.is_computed);
                 for variable in computed {
@@ -468,7 +475,7 @@ impl ComponentVariables {
             .filter(|it| it.parent().is_some_and(|it| it.tag() == SvelteTag::Program))
             .map(|it| it.span())
             .collect();
-        // The first `$:` that assigns each computed variable, which it does not have.
+        // The first `$:` that assigns each computed variable, which the variable doesn't list.
         let mut unlisted: Vec<u32> = Vec::new();
         let mut first_assigned = vec![NONE; it.variables.len()];
         for (reference, index) in file.references().zip(0u32..) {
@@ -476,7 +483,7 @@ impl ComponentVariables {
             if hides(span.start) {
                 continue;
             }
-            // The core's writes of props: the view has svelte-eslint-parser's.
+            // The core's prop writes: the view has svelte-eslint-parser's instead.
             if reference.is_restored() && reference.is_write() {
                 continue;
             }
@@ -533,7 +540,7 @@ impl ComponentVariables {
             });
         }
 
-        // The definitions of computed variables: the first `$:` that assigns each.
+        // The definitions of computed variables: the first `$:` that assigns each one.
         for (variable, &first) in first_assigned.iter().enumerate() {
             let Some(reference) = it.references.get(first as usize) else {
                 continue;
@@ -560,13 +567,13 @@ impl ComponentVariables {
                 variable as u32,
             ));
         }
-        // By where each assignment starts; the variables of one by where they are first assigned.
+        // Sorted by each assignment's start, and an assignment's variables by where they're first assigned.
         it.computed.sort_by_key(|it| it.0);
 
-        // Where each reference comes in svelte-eslint-parser's script: in the scripts in the order in which the scope manager
-        // makes references of the program.
+        // Each reference's position in svelte-eslint-parser's script: in the scripts, the order in which the scope
+        // manager creates the program's references.
         let mut places = vec![ScriptPlace::default(); it.references.len()];
-        // `variable.references`, as the scope manager makes them of that script.
+        // `variable.references`, as the scope manager creates them from that script.
         let mut listed: Vec<u32> = Vec::new();
         for (reference, visited) in file.references_as_visited().zip(0u32..) {
             let Some(&id) = it.of_program.get(reference.index()) else {
@@ -605,7 +612,7 @@ impl ComponentVariables {
                 variable.references.push(id);
             }
         }
-        // svelte-eslint-parser adds those of computed variables in order.
+        // svelte-eslint-parser adds the computed variables' references in order.
         for variable in it.variables.iter_mut().filter(|it| it.is_computed) {
             let references = &it.references;
             variable
@@ -618,7 +625,7 @@ impl ComponentVariables {
             .filter(|(data, _)| data.origin == Origin::Store && data.variable != NONE)
             .map(|(data, id)| (data.variable, id))
             .collect();
-        // By where each `$x` comes out of `through`: in the order of svelte-eslint-parser's script.
+        // Sorted by where each `$x` leaves `through`: svelte-eslint-parser's script order.
         stores.sort_by_key(|&(variable, id)| (variable, place_of(id)));
         for group in stores.chunk_by(|a, b| a.0 == b.0) {
             let variable = group.first().map_or(NONE, |it| it.0) as usize;
@@ -626,7 +633,7 @@ impl ComponentVariables {
             let Some(data) = it.variables.get_mut(variable) else {
                 continue;
             };
-            // The first `$x` adds the others when it takes them out of `through`, and each adds itself again.
+            // The first `$x` adds the others when it removes them from `through`, and each one adds itself again.
             let again = ids.get(1..).unwrap_or_default();
             let order = ids.iter().take(1).chain(again).chain(again);
             for &id in order {
@@ -686,7 +693,7 @@ impl ComponentVariables {
             }
         }
 
-        // `analyzePropsScope`, for each script but those of the module.
+        // `analyzePropsScope`, for each script except module scripts.
         let context = file.svelte_context();
         let may_have_runes = context.is_some_and(|it| {
             !matches!(it.svelte_version.as_deref(), None | Some("3/4")) && it.runes != Some(false)
@@ -784,9 +791,9 @@ impl ComponentVariables {
     }
 }
 
-/// The definitions of `symbol`, a variable that the component declares, as svelte-eslint-parser has them.
+/// The definitions of `symbol`, a variable the component declares, as svelte-eslint-parser has them.
 fn definitions_of<'a>(file: &'a File<'a>, symbol: Symbol<'a>) -> Vec<DefinitionData> {
-    // A parameter of a block or a snippet, or the name of a snippet.
+    // A block's or snippet's parameter, or a snippet's name.
     let binding = file.svelte_binding(symbol).filter(|it| {
         matches!(
             it.role,
@@ -808,7 +815,7 @@ fn definitions_of<'a>(file: &'a File<'a>, symbol: Symbol<'a>) -> Vec<DefinitionD
         let (node, parent) = match binding {
             Some(binding) => {
                 let node = match binding.role {
-                    // `let:` is defined by its element.
+                    // A `let:` is defined by its element.
                     Role::Expression => binding.scope_owner.unwrap_or(binding.node),
                     _ => binding.node,
                 };
@@ -820,7 +827,7 @@ fn definitions_of<'a>(file: &'a File<'a>, symbol: Symbol<'a>) -> Vec<DefinitionD
             None if other.is_some() => (other, declaration.parent().map(DefNode::Program)),
             None => {
                 let node = match declaration.node() {
-                    // A parameter of a function type, or of a method of an interface, is defined by the type or the method.
+                    // A parameter of a function type or an interface method is defined by the type or the method.
                     Some(Node::Func(func)) if kind == DeclarationKind::Parameter => {
                         match func.owner() {
                             Node::Type(ty) => Some(Node::Type(ty)),
@@ -854,8 +861,8 @@ fn definitions_of<'a>(file: &'a File<'a>, symbol: Symbol<'a>) -> Vec<DefinitionD
     out
 }
 
-/// `def.node` where ESLint's tree has a node that is none here: of a default or namespace import, and of a type parameter of
-/// `generics`, which the program has in an alias.
+/// `def.node` where ESLint's tree has a node with no counterpart here: a default or namespace import, and a `generics`
+/// type parameter, which the program has in an alias.
 fn node_in_component<'a>(file: &'a File<'a>, declaration: Declaration<'a>) -> Option<DefNode<'a>> {
     let in_file = |span: Span| match file.view() {
         Some(view) => {
@@ -882,7 +889,7 @@ fn node_in_component<'a>(file: &'a File<'a>, declaration: Declaration<'a>) -> Op
     }
 }
 
-/// A variable of [`ComponentVariables`], or of the global scope that nothing declares: ESLint's `Variable`.
+/// A variable of [`ComponentVariables`], or an undeclared global variable: ESLint's `Variable`.
 #[derive(Copy, Clone)]
 pub struct SvelteVariable<'a> {
     file: &'a File<'a>,
@@ -932,7 +939,7 @@ impl<'a> SvelteVariable<'a> {
         }
     }
 
-    /// What the program declares as it, if anything. For the name of a class in its scope, the symbol around it.
+    /// The program's symbol for it, if any. For a class name in its own scope, the enclosing symbol.
     pub fn symbol(self) -> Option<Symbol<'a>> {
         match self.data()?.origin {
             VariableOrigin::Symbol(key) => Some(Symbol::of_key(self.file, key as usize)),
@@ -943,8 +950,7 @@ impl<'a> SvelteVariable<'a> {
         }
     }
 
-    /// Its number among the variables of the view, which are in the order of their scopes. `None` for a global variable that
-    /// nothing declares.
+    /// Its index among the view's variables, which are in scope order. `None` for an undeclared global variable.
     pub fn index(self) -> Option<u32> {
         match self.of {
             Of::Local(id) => Some(id),
@@ -952,7 +958,7 @@ impl<'a> SvelteVariable<'a> {
         }
     }
 
-    /// It is what `$: x = ..` assigns, and nothing declares.
+    /// True if it's an undeclared variable that `$: x = ..` assigns.
     pub fn is_computed(self) -> bool {
         self.data().is_some_and(|it| it.is_computed)
     }
@@ -964,8 +970,8 @@ impl<'a> SvelteVariable<'a> {
         all.iter().map(move |data| SvelteDefinition { file, data })
     }
 
-    /// `variable.references`, in their order: a reference can be there twice, as svelte-eslint-parser adds the second and
-    /// later `$x` of a store twice.
+    /// `variable.references`, in order. A reference can appear twice, because svelte-eslint-parser adds a store's
+    /// second and later `$x` twice.
     pub fn references(self) -> impl Iterator<Item = SvelteReference<'a>> + 'a {
         let file = self.file;
         let listed = self.data().map_or(&[][..], |it| &it.references[..]);
@@ -990,7 +996,7 @@ impl<'a> SvelteVariable<'a> {
     }
 }
 
-/// A definition of a [`SvelteVariable`]: ESLint's `Definition`.
+/// A [`SvelteVariable`]'s definition: ESLint's `Definition`.
 #[derive(Copy, Clone)]
 pub struct SvelteDefinition<'a> {
     file: &'a File<'a>,
@@ -1003,24 +1009,24 @@ impl<'a> SvelteDefinition<'a> {
         self.data.kind
     }
 
-    /// Where `def.name` is in the program, without a type annotation.
+    /// The span of `def.name` in the program, without a type annotation.
     pub fn name_span(self) -> Span {
         self.data.name
     }
 
-    /// `def.node`: for a parameter of a block or a snippet the node of the component, for `ComputedVariable` the assignment.
+    /// `def.node`: the component node for a block's or snippet's parameter, the assignment for a `ComputedVariable`.
     pub fn node(self) -> Option<DefNode<'a>> {
         self.data.node.and_then(|it| it.get(self.file))
     }
 
-    /// `def.parent`: the declaration of a variable or of an import, the `SvelteConstTag` of `{@const}`, the `$:` statement
-    /// of `ComputedVariable`.
+    /// `def.parent`: a variable or import declaration, the `SvelteConstTag` of a `{@const}`, the `$:` statement of a
+    /// `ComputedVariable`.
     pub fn parent(self) -> Option<DefNode<'a>> {
         self.data.parent.and_then(|it| it.get(self.file))
     }
 }
 
-/// A reference of [`ComponentVariables`]: ESLint's `Reference`.
+/// A reference in [`ComponentVariables`]: ESLint's `Reference`.
 #[derive(Copy, Clone)]
 pub struct SvelteReference<'a> {
     file: &'a File<'a>,
@@ -1052,22 +1058,22 @@ impl<'a> SvelteReference<'a> {
         self.data().map_or(Origin::Written, |it| it.origin)
     }
 
-    /// Its number among the references of the view.
+    /// Its index among the view's references.
     #[inline]
     pub fn index(self) -> u32 {
         self.id
     }
 
-    /// Where svelte-eslint-parser's scope manager comes to it in its script: in the scripts, in the order of the program, or in
-    /// a section after them at a place of the component, and then in the order of the program. Of a reference that is made
-    /// up where nothing is written, the start of the scripts.
+    /// Where svelte-eslint-parser's scope manager reaches it in its script: in the scripts, in program order, or in a
+    /// section after them at a component position, then in program order. For a synthesized reference with no source
+    /// text, the start of the scripts.
     pub fn place(self) -> ScriptPlace {
         (self.file.svelte_variables())
             .and_then(|it| it.places.get(self.id as usize).copied())
             .unwrap_or_default()
     }
 
-    /// Whether svelte-eslint-parser only adds it to the references of its variable (`addVirtualReference`), and to no scope.
+    /// True if svelte-eslint-parser only adds it to its variable's references (`addVirtualReference`), and to no scope.
     pub fn is_virtual(self) -> bool {
         matches!(
             self.origin(),
@@ -1080,7 +1086,7 @@ impl<'a> SvelteReference<'a> {
         self.file.name(self.data().map_or(Atom::NONE, |it| it.name))
     }
 
-    /// Where `reference.identifier` is in the program.
+    /// The span of `reference.identifier` in the program.
     pub fn span(self) -> Span {
         self.data().map_or_else(Span::default, |it| it.span)
     }
@@ -1110,8 +1116,8 @@ impl<'a> SvelteReference<'a> {
         self.is_write() && !self.is_read()
     }
 
-    /// The reference of the program, which has the identifier. `None` for what svelte-eslint-parser adds where nothing is
-    /// written: a prop, a store's variable that is marked as used.
+    /// The program reference, which has the identifier. `None` for references svelte-eslint-parser adds with no source
+    /// text: a prop, a store variable marked as used.
     pub fn reference(self) -> Option<Reference<'a>> {
         let data = self.data()?;
         match data.origin {
@@ -1122,7 +1128,7 @@ impl<'a> SvelteReference<'a> {
         }
     }
 
-    /// The identifier, if it is an expression of the program.
+    /// The identifier, if it's a program expression.
     pub fn expr(self) -> Option<Expr<'a>> {
         self.reference()?.expr()
     }
@@ -1146,7 +1152,7 @@ impl<'a> SvelteReference<'a> {
 }
 
 impl<'a> File<'a> {
-    /// The variables of the component that the file is the program of: see [the module](self). Of another file, ESLint's.
+    /// The variables of the component whose program the file is: see [the module](self). For any other file, ESLint's.
     pub fn svelte_variables(&'a self) -> Option<&'a ComponentVariables> {
         Some(
             self.svelte_variables
@@ -1174,7 +1180,8 @@ impl<'a> File<'a> {
         })
     }
 
-    /// eslint-utils' `findVariable(scope, name)`: the first of the scopes from `scope` outwards that has a variable of that name.
+    /// eslint-utils' `findVariable(scope, name)`: the first scope from `scope` outwards that has a variable with that
+    /// name.
     pub fn svelte_find_variable(
         &'a self,
         scope: Scope<'a>,
@@ -1198,14 +1205,14 @@ impl<'a> File<'a> {
         })
     }
 
-    /// The reference of the view that `reference` of the program is. `None` for one in what the lowering makes up, and for
-    /// the core's writes of props.
+    /// The view reference for the program reference `reference`. `None` for one in synthesized code, and for the core's
+    /// prop writes.
     pub fn svelte_reference(&'a self, reference: Reference<'a>) -> Option<SvelteReference<'a>> {
         let id = *self.svelte_variables()?.of_program.get(reference.index())?;
         (id != NONE).then_some(SvelteReference { file: self, id })
     }
 
-    /// Every reference of the view, by its number.
+    /// Every view reference, by index.
     pub(crate) fn svelte_references_by_index(
         &'a self,
     ) -> impl Iterator<Item = SvelteReference<'a>> + 'a {
@@ -1215,7 +1222,7 @@ impl<'a> File<'a> {
         (0..count).map(move |id| SvelteReference { file: self, id })
     }
 
-    /// Every reference of the view, by where it starts in the component.
+    /// Every view reference, sorted by its start in the component.
     pub fn svelte_references(&'a self) -> impl Iterator<Item = SvelteReference<'a>> + 'a {
         let count = self
             .svelte_variables()
@@ -1228,8 +1235,8 @@ impl<'a> File<'a> {
             .map(move |id| SvelteReference { file: self, id })
     }
 
-    /// The variables whose `ComputedVariable` definition has `assignment`, the assignment of a `$:` statement, as its node,
-    /// in the order of `scope.variables`.
+    /// The variables whose `ComputedVariable` definition has `assignment`, a `$:` statement's assignment, as its node,
+    /// in `scope.variables` order.
     pub fn svelte_computed_of(
         &'a self,
         assignment: Expr<'a>,
@@ -1252,7 +1259,7 @@ impl<'a> File<'a> {
         })
     }
 
-    /// The variable of `symbol` in the view. `None` for what only the lowering declares.
+    /// `symbol`'s variable in the view. `None` for one that only the lowering declares.
     pub fn svelte_variable_of(&'a self, symbol: Symbol<'a>) -> Option<SvelteVariable<'a>> {
         let id = *self.svelte_variables()?.of_symbol.get(symbol.key())?;
         (id != NONE).then_some(SvelteVariable {

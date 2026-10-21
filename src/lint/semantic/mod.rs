@@ -709,14 +709,14 @@ bitflags::bitflags! {
         /// typescript-eslint's `isValueReference`: it can refer to a value. `export { a }` and
         /// `export default a` can refer to either.
         const VALUE = 1 << 4;
-        /// ESLint's `reference.init` is neither `true` nor `false`: a write that svelte-eslint-parser makes up, for
+        /// ESLint's `reference.init` is neither `true` nor `false`: a write that svelte-eslint-parser synthesizes, for
         /// `bind:` or a prop. `getModifyingReferences` leaves it out.
         const INIT_UNSET = 1 << 5;
     }
 }
 
 impl ReferenceFlags {
-    /// It writes, and `reference.init` is `false`: [`Reference::is_modifying`].
+    /// True if it writes and `reference.init` is `false`: [`Reference::is_modifying`].
     #[inline]
     pub(crate) fn is_modifying(self) -> bool {
         self.contains(ReferenceFlags::WRITE)
@@ -778,7 +778,7 @@ impl<'a> Reference<'a> {
         })
     }
 
-    /// Its place in [`File::references`].
+    /// Its index in [`File::references`].
     pub(crate) fn index(self) -> usize {
         let all = &self.file.reference_list().all;
         debug_assert!(all.as_ptr_range().contains(&std::ptr::from_ref(self.raw)));
@@ -786,7 +786,7 @@ impl<'a> Reference<'a> {
         (std::ptr::from_ref(self.raw).addr()).wrapping_sub(all.as_ptr().addr()) / size
     }
 
-    /// The reference at `index` of [`File::references`].
+    /// The reference at `index` in [`File::references`].
     pub(crate) fn at_index(file: &'a File<'a>, index: usize) -> Option<Reference<'a>> {
         let raw = file.reference_list().all.get(index)?;
         Some(Reference { file, raw })
@@ -854,8 +854,8 @@ impl<'a> Reference<'a> {
         self.flags().contains(ReferenceFlags::INIT)
     }
 
-    /// ESLint's `isModifyingReference`, without its look at the reference before: it writes, and `reference.init` is
-    /// `false`.
+    /// ESLint's `isModifyingReference`, without its check of the previous reference: true if it writes and
+    /// `reference.init` is `false`.
     #[inline]
     pub(crate) fn is_modifying(self) -> bool {
         self.flags().is_modifying()
@@ -899,7 +899,7 @@ impl<'a> Reference<'a> {
         }
     }
 
-    /// It is one that the view of the file adds where nothing is written: [`Adjustment::Add`](crate::ast::view::Adjustment::Add).
+    /// True if the file's view adds it with no source text: [`Adjustment::Add`](crate::ast::view::Adjustment::Add).
     #[inline]
     pub fn is_restored(self) -> bool {
         matches!(self.raw().site, ReferenceSite::Restored(_))

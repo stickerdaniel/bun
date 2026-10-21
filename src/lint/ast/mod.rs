@@ -277,9 +277,9 @@ pub struct File<'a> {
     pub(crate) svelte: Cell<Option<(&'a svelte::Component, &'a svelte::Lowered)>>,
     /// [`File::svelte_code`]
     pub(crate) svelte_links: OnceCell<svelte::Links>,
-    /// [`File::svelte_variables`]: boxed, as most files are no component.
+    /// [`File::svelte_variables`]: boxed, because most files aren't components.
     pub(crate) svelte_variables: OnceCell<Box<svelte::variables::ComponentVariables>>,
-    /// [`File::svelte_runes`] where nothing configures runes.
+    /// [`File::svelte_runes`] when nothing configures runes.
     pub(crate) svelte_has_rune: OnceCell<bool>,
     /// [`File::svelte_shared`]
     pub(crate) svelte_shared: Cell<Option<&'a svelte::shared::Shared>>,
@@ -405,9 +405,9 @@ impl<'a> File<'a> {
         self.is_later_script.set(is_later);
     }
 
-    /// It is the program of a component whose types are checked in another program: the rules that
-    /// [run where types are](crate::rule::Meta::runs_where_types_are) run there, and not on this file. What they report is
-    /// merged with what is reported here ([`LintOptions::residual`](crate::linter::LintOptions::residual)).
+    /// True if it's the program of a component whose types are checked in another program: the rules that [run where
+    /// types are](crate::rule::Meta::runs_where_types_are) run there instead of on this file. Their reports are merged
+    /// with the ones here ([`LintOptions::residual`](crate::linter::LintOptions::residual)).
     #[inline]
     pub fn has_types_elsewhere(&self) -> bool {
         self.has_types_elsewhere.get()
@@ -417,8 +417,8 @@ impl<'a> File<'a> {
         self.has_types_elsewhere.set(is_elsewhere);
     }
 
-    /// What rules see of the file, if it is the program that a file of another language is lowered to. Set before anything is
-    /// asked of the file.
+    /// What rules see of the file, if it's the program that a file in another language is lowered to. Set before
+    /// anything is queried on the file.
     #[inline]
     pub fn view(&self) -> Option<&'a view::View> {
         self.view.get()
@@ -428,8 +428,8 @@ impl<'a> File<'a> {
         self.view.set(Some(view));
     }
 
-    /// Where `offset` is in what is written, for reports that put a place into words: [`File::position`], or where it is in
-    /// the file that the program is lowered from.
+    /// The source position of `offset`, for reports that describe a position in words: [`File::position`], or its
+    /// position in the file the program is lowered from.
     pub fn display_position(&self, offset: u32) -> crate::span::Position {
         match (self.view(), self.svelte()) {
             (Some(view), Some(component)) => component.position(view.in_file(offset)),
@@ -887,7 +887,8 @@ impl<'a> File<'a> {
         !self.hir.jsdoc_comments.is_empty() || self.view.get().is_some()
     }
 
-    /// Whether the [view](File::view) leaves the node that starts at `start` out of lists and calls no listener with it.
+    /// True if the [view](File::view) leaves the node that starts at `start` out of lists and calls no listener with
+    /// it.
     #[inline]
     pub(crate) fn is_left_out_at(&self, start: u32) -> bool {
         self.view.get().is_some_and(|view| view.leaves_out(start))
@@ -910,7 +911,7 @@ pub trait Handle<'a>: Copy {
         false
     }
 
-    /// It is synthesized from a JSDoc comment, and so is everything in it.
+    /// True if it's synthesized from a JSDoc comment, and so is everything in it.
     #[doc(hidden)]
     #[inline]
     fn is_from_jsdoc(self) -> bool {
@@ -963,7 +964,8 @@ macro_rules! handle {
                 self.file.is_in_jsdoc(self.span().start)
             }
 
-            /// The view of the file leaves it out of lists, but not what is in it: [`View::leaves_out`](view::View::leaves_out).
+            /// The file's view leaves it out of lists, but not its contents:
+            /// [`View::leaves_out`](view::View::leaves_out).
             #[inline(never)]
             pub(crate) fn is_left_out(self) -> bool {
                 self.file.is_left_out_at(self.span().start)

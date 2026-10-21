@@ -16,8 +16,9 @@
 //! its fixes, so those cases compare the code after `--fix`, then with `--fix-suggestions` added, then with
 //! `--fix-dangerously` added.
 //!
-//! `svelte/` has the tests of eslint-plugin-svelte, components linted as `bun lint` lints a component with svelte-eslint-parser,
-//! with what ESLint reports: also the severity and the suppressed messages, and the code after all passes of `--fix`.
+//! `svelte/` has eslint-plugin-svelte's tests: components linted the way `bun lint` lints a component with
+//! svelte-eslint-parser, with what ESLint reports, including the severity, the suppressed messages, and the code after
+//! all `--fix` passes.
 
 #![forbid(unsafe_code)]
 
@@ -80,8 +81,7 @@ pub trait Host: Sync {
     /// The messages for a case. `None` if it can't be linted that way.
     fn lint(&self, case: &Case<'_>) -> Option<Vec<LintMessage>>;
 
-    /// What is reported about a case that is a component of Svelte, and what `--fix` makes of it. `None`: it cannot be linted
-    /// that way.
+    /// The reports for a case that's a Svelte component, and the `--fix` output. `None` if it can't be linted that way.
     fn lint_component(&self, _case: &Case<'_>) -> Option<Linted> {
         None
     }
@@ -121,8 +121,8 @@ pub struct Flags<'a> {
     pub extract: bool,
     /// `--in-order`: fails a case whose messages match the recorded ones but in a different order.
     pub in_order: bool,
-    /// `--svelte-plugin=<module>`: the module of eslint-plugin-svelte whose `svelte/compiler` the cases of a rule that compiles a
-    /// component were recorded with (`"skip": "svelte/compiler"`). Else they are skipped.
+    /// `--svelte-plugin=<module>`: the eslint-plugin-svelte module whose `svelte/compiler` recorded the cases of rules
+    /// that compile a component (`"skip": "svelte/compiler"`). Otherwise those cases are skipped.
     pub svelte_plugin: Option<&'a [u8]>,
 }
 
@@ -342,7 +342,7 @@ enum Kind {
     WithTestOnlyRules,
     InProject,
     Typed,
-    /// A component of Svelte.
+    /// A Svelte component.
     Component,
 }
 
@@ -433,7 +433,7 @@ fn run_case(
         }
         Kind::Plain => lint(filename, LintContext::Standalone, None).ok_or(())?,
         Kind::Component => {
-            // A file of the project, where the rules find its `package.json` and its `svelte.config.js`.
+            // A file in the project, where the rules find its `package.json` and `svelte.config.js`.
             let project = flags.projects.map(|it| [it, b"/svelte-project"].concat());
             let path = match &project {
                 Some(project) => [&project[..], b"/", filename].concat(),

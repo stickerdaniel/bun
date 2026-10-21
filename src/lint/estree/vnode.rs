@@ -118,13 +118,13 @@ pub(super) enum Part {
     MemberName(u32),
     /// The `Identifier` at this index of a qualified name.
     NamePart(u32),
-    /// `File`: the node of its component of svelte-eslint-parser with this [`SvelteId`](crate::ast::svelte::SvelteId), the
-    /// `Program` for 0. See `svelte.rs`.
+    /// `File`: the node with this [`SvelteId`](crate::ast::svelte::SvelteId) in the file's svelte-eslint-parser
+    /// component, or the `Program` for 0. See `svelte.rs`.
     Svelte(u32),
-    /// `Expr`: the `key` of a `SvelteShorthandAttribute`, which svelte-eslint-parser has as an `Identifier` of its own besides
+    /// `Expr`: a `SvelteShorthandAttribute`'s `key`, which svelte-eslint-parser has as a separate `Identifier` besides
     /// the `value`.
     SvelteKey,
-    /// `Stmt`: the `TSTypeParameter` of `generics` that the alias, which the program declares for it, stands for.
+    /// `Stmt`: the `generics` `TSTypeParameter` that the alias the program declares for it stands for.
     Generic,
 }
 
@@ -377,7 +377,7 @@ impl<'a> VNode<'a> {
     }
 }
 
-/// A [`VNode`] without the reference to the file.
+/// A [`VNode`] without the file reference.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) struct PackedVNode {
     base: crate::ast::Packed,
@@ -401,14 +401,14 @@ impl<'a> VNode<'a> {
         }
     }
 
-    /// The node of [`crate::ast`] that it is made of.
+    /// The [`crate::ast`] node it's built from.
     #[inline]
     pub(crate) fn base(self) -> Node<'a> {
         self.base
     }
 
-    /// What ESLint calls a listener with where a rule here is called with `node`: a function for the `Expr` or the `Stmt` of one,
-    /// not the `ChainExpression` or the `ExportNamedDeclaration` around it. `None` for a hole.
+    /// What ESLint calls a listener with where a native rule is called with `node`: a function for its `Expr` or
+    /// `Stmt`, not the `ChainExpression` or `ExportNamedDeclaration` around it. `None` for a hole.
     pub(crate) fn of_listened(node: Node<'a>) -> Option<VNode<'a>> {
         match node {
             Node::Expr(e) => (!e.is_missing()).then(|| VNode::main_of_expr(e)),

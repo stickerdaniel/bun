@@ -236,8 +236,8 @@ impl<'a> Quick<'_, 'a> {
                 );
                 (ids.iter()).for_each(|&id| self.statement_of_list(Stmt::from_raw(self.file, id)))
             }
-            // As the analysis walks them: with what the view of the file gives another kind, and in the place of what it hides,
-            // its children, which leave the way as it is where that is plain.
+            // As the analysis walks them: with the kind the file's view gives them, and in place of a hidden node, its
+            // children, which leave the path unchanged where that's plain.
             None => {
                 for stmt in statements.with_hidden() {
                     if !Node::Stmt(stmt).is_hidden() {
@@ -251,7 +251,7 @@ impl<'a> Quick<'_, 'a> {
         }
     }
 
-    /// Whether `stmt` contains no other statement and doesn't jump anywhere. Whether it may throw only matters in a
+    /// True if `stmt` contains no other statement and doesn't jump anywhere. Whether it may throw only matters in a
     /// `try` statement.
     #[inline]
     fn is_plain(&self, stmt: Stmt<'a>) -> bool {

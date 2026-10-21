@@ -1,38 +1,38 @@
-//! What rules see of a program that a file of another language is lowered to: a Svelte component, as svelte-eslint-parser
-//! presents it.
+//! What rules see of a program that a file in another language is lowered to: a Svelte component, as
+//! svelte-eslint-parser presents it.
 //!
-//! The program has every byte of the component once and in order, as code or in block comments of markup, and code that the
-//! lowering makes up around it: glue. A line of the program is the line of the component. The binder, the scopes and the
-//! references see all of it. Rules see less:
-//! - A node that starts in glue is hidden, and its children take its place: the call of the helper around an expression of
-//!   the markup, the callback of an `{#each}`, the function of a `{#snippet}`. Their children have the nearest node that is
-//!   not hidden as their parent, the file for an expression of the markup.
-//! - A node that svelte-eslint-parser has as a node of its own is no node of the kind that it is here: `$: x = 1` is no
-//!   labeled statement. It is still the parent of what is in it.
-//! - Glue is no token, and the comments of glue are no comments. The markup is tokens, as svelte-eslint-parser makes them.
-//! - The references are repaired the way svelte-eslint-parser repairs them: see [`Adjustment`].
+//! The program has every byte of the component once and in order, as code or in markup block comments, plus the code
+//! the lowering synthesizes around it: glue. Each line of the program is the same line of the component. The binder,
+//! the scopes and the references see all of it. Rules see less:
+//! - A node that starts in glue is hidden, and its children take its place: the helper call around a markup expression,
+//!   an `{#each}`'s callback, a `{#snippet}`'s function. Their parent is the nearest node that isn't hidden, or the
+//!   file for a markup expression.
+//! - A node that svelte-eslint-parser has as a node of its own kind isn't a node of its kind here: `$: x = 1` isn't a
+//!   labeled statement. It's still the parent of its contents.
+//! - Glue isn't a token, and glue comments aren't comments. The markup is tokens, as svelte-eslint-parser creates them.
+//! - References are repaired the way svelte-eslint-parser repairs them: see [`Adjustment`].
 
 use crate::span::Span;
 use crate::tokens::{RawToken, TokenKind};
 
-/// What is made of a part of the program.
+/// The source of a part of the program.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
-    /// It is the bytes of the file at `from` and on.
+    /// The file's bytes from `from` on.
     Original,
-    /// It is made up, where the file is at `from`.
+    /// Synthesized, at the file position `from`.
     Glue,
-    /// It is made up as a copy of the bytes of the file at `from` and on, with a space for each byte of a line break.
+    /// A synthesized copy of the file's bytes from `from` on, with a space for each line break byte.
     Copy,
-    /// It is made up in the place of as many bytes of the file at `from` and on, which rules read: the `/` of a `*/` in a line
-    /// comment that glue holds in a block comment.
+    /// Synthesized in place of as many file bytes from `from` on, which rules read instead: the `/` of a `*/` in a line
+    /// comment that glue wraps in a block comment.
     StandIn,
 }
 
-/// A part of the program that is all of one [`Piece`].
+/// A part of the program that's all one [`Piece`].
 #[derive(Copy, Clone, Debug)]
 pub struct Segment {
-    /// Where it starts in the program.
+    /// Its start in the program.
     pub at: u32,
     pub len: u32,
     pub piece: Piece,
@@ -45,7 +45,7 @@ impl Segment {
         self.at + self.len
     }
 
-    /// Where the byte at `offset` of the program, which is in it, is in the file.
+    /// The file position of the program byte at `offset`, which is in this segment.
     #[inline]
     pub fn place_of(&self, offset: u32) -> u32 {
         match self.piece {
@@ -55,17 +55,17 @@ impl Segment {
     }
 }
 
-/// A repair of the references that svelte-eslint-parser makes once the scopes are analyzed (`analyze-scope.ts`).
+/// A reference repair that svelte-eslint-parser makes once the scopes are analyzed (`analyze-scope.ts`).
 #[derive(Copy, Clone, Debug)]
 pub enum Adjustment {
-    /// The variable whose first declaration starts at `at` is read or written there as well, where nothing is written: an
-    /// exported prop, a `$bindable()` prop, a snippet that is given to a component. The reference is not one of a value.
+    /// The variable whose first declaration starts at `at` is also read or written there, with no source text: an
+    /// exported prop, a `$bindable()` prop, a snippet passed to a component. The reference isn't a value reference.
     Add { at: u32, read: bool, write: bool },
-    /// The reference at `at` writes as well as reads, though nothing assigns there: the name that `bind:` binds.
+    /// The reference at `at` writes as well as reads, even though nothing assigns there: the name `bind:` binds.
     ReadWrite { at: u32 },
-    /// The reference at `at` resolves, but its variable does not have it: what `$: x = ..` assigns.
+    /// The reference at `at` resolves, but its variable doesn't list it: what `$: x = ..` assigns.
     Hide { at: u32 },
-    /// The name at `at` declares nothing: a snippet that is given to a component and named nowhere else
+    /// The name at `at` declares nothing: a snippet passed to a component and named nowhere else
     /// (`removeIdentifierVariable`).
     Undeclare { at: u32 },
 }
@@ -75,26 +75,26 @@ pub struct View {
     segments: Vec<Segment>,
     /// The file.
     original: Box<[u8]>,
-    /// Where glue starts in which a node is seen: the `const ` of `{@const x = 1}`, whose declaration svelte-eslint-parser has.
-    /// Sorted.
+    /// The starts of glue where a node is visible: the `const ` of `{@const x = 1}`, whose declaration
+    /// svelte-eslint-parser has. Sorted.
     shown: Vec<u32>,
-    /// Where nodes start that are of another kind for svelte-eslint-parser: the `$:` of a reactive statement. Sorted.
+    /// The starts of nodes svelte-eslint-parser has as another kind: a reactive statement's `$:`. Sorted.
     retyped: Vec<u32>,
-    /// From here on, everything is hidden: what the lowering adds at the end.
+    /// Everything from here on is hidden: what the lowering appends.
     trailer: u32,
-    /// The tokens of the markup. Sorted.
+    /// The markup tokens. Sorted.
     tokens: Vec<RawToken>,
-    /// Line comments that end a script, which glue holds in a block comment.
+    /// Line comments that end a script, which glue wraps in a block comment.
     line_comments: Vec<Span>,
     adjustments: Vec<Adjustment>,
-    /// Where the names of [`Adjustment::Undeclare`] are. Sorted.
+    /// The positions of the [`Adjustment::Undeclare`] names. Sorted.
     undeclared: Vec<u32>,
-    /// Whether a segment is a [`Piece::StandIn`].
+    /// True if a segment is a [`Piece::StandIn`].
     has_stand_ins: bool,
 }
 
 impl View {
-    /// Of the program that `segments` make of the file `original`.
+    /// For the program that `segments` build from the file `original`.
     pub fn new(original: &[u8], segments: Vec<Segment>) -> View {
         View {
             trailer: segments.last().map_or(0, Segment::end),
@@ -110,23 +110,23 @@ impl View {
         }
     }
 
-    /// A node that starts in the glue at `at` is seen.
+    /// Makes a node that starts in the glue at `at` visible.
     pub fn show_at(&mut self, at: u32) {
         insert_sorted(&mut self.shown, at);
     }
 
-    /// A node that starts at `at` is of another kind for svelte-eslint-parser: no listener is called with it, and lists leave
-    /// it out, but what is in it has it as its parent.
+    /// Marks a node that starts at `at` as another kind for svelte-eslint-parser: no listener is called with it and
+    /// lists leave it out, but it's still the parent of its contents.
     pub fn retype_at(&mut self, at: u32) {
         insert_sorted(&mut self.retyped, at);
     }
 
-    /// Everything from `at` on is hidden.
+    /// Hides everything from `at` on.
     pub fn hide_from(&mut self, at: u32) {
         self.trailer = self.trailer.min(at);
     }
 
-    /// A token of the markup at `span`.
+    /// Adds a markup token at `span`.
     pub fn add_token(&mut self, span: Span, kind: TokenKind) {
         let token = RawToken {
             start: span.start,
@@ -137,7 +137,7 @@ impl View {
         self.tokens.insert(at, token);
     }
 
-    /// The line comment at `span` ends a script, and glue holds it.
+    /// Records that the line comment at `span` ends a script, and glue wraps it.
     pub fn add_line_comment(&mut self, span: Span) {
         self.line_comments.push(span);
     }
@@ -153,7 +153,7 @@ impl View {
         &self.adjustments
     }
 
-    /// Whether the name at `at` declares nothing: [`Adjustment::Undeclare`].
+    /// True if the name at `at` declares nothing: [`Adjustment::Undeclare`].
     pub(crate) fn undeclares(&self, at: u32) -> bool {
         self.undeclared.binary_search(&at).is_ok()
     }
@@ -167,26 +167,26 @@ impl View {
         self.segment_at(offset).map(|it| it.piece)
     }
 
-    /// Whether a node that starts at `start` is hidden from rules, and its children take its place.
+    /// True if a node that starts at `start` is hidden from rules, and its children take its place.
     pub fn hides(&self, start: u32) -> bool {
         start >= self.trailer
             || (self.piece_at(start) == Some(Piece::Glue)
                 && self.shown.binary_search(&start).is_err())
     }
 
-    /// Whether no listener is called with a node that starts at `start`, and lists leave it out: it is hidden, or of
+    /// True if no listener is called with a node that starts at `start` and lists leave it out, because it's hidden or
     /// another kind.
     pub(crate) fn leaves_out(&self, start: u32) -> bool {
         self.hides(start) || self.is_retyped(start)
     }
 
-    /// Whether a node that starts at `start` is of another kind for svelte-eslint-parser: [`View::retype_at`].
+    /// True if a node that starts at `start` is another kind for svelte-eslint-parser: [`View::retype_at`].
     pub(crate) fn is_retyped(&self, start: u32) -> bool {
         self.retyped.binary_search(&start).is_ok()
     }
 
-    /// What rules read at `span` where a [`Piece::StandIn`] is in it: the bytes of the file. `None`: the program, as there is no
-    /// stand-in, or glue.
+    /// What rules read at `span` if it contains a [`Piece::StandIn`]: the file's bytes. `None` means the program's
+    /// text, because there's no stand-in, or glue.
     pub(crate) fn text_of(&self, span: Span) -> Option<&[u8]> {
         if !self.has_stand_ins || span.is_empty() {
             return None;
@@ -212,13 +212,13 @@ impl View {
             .filter(|_| has_stand_in)
     }
 
-    /// Where the byte at `offset` of the file is in the program: [`in_program`].
+    /// The program position of the file byte at `offset`: [`in_program`].
     pub fn in_program(&self, offset: u32) -> u32 {
         in_program(&self.segments, offset)
     }
 
-    /// Where the program has the pieces of the code at `span` of the file: those that are written there, and those that are
-    /// copied, each the part of `span` that one segment has, in the order of the program.
+    /// Where the program has the pieces of the file's code at `span`: the ones written in place, and the copies, each
+    /// the part of `span` that one segment holds, in program order.
     pub(crate) fn pieces_in_program(&self, span: Span) -> [Vec<Span>; 2] {
         [Piece::Original, Piece::Copy].map(|piece| {
             (self.segments.iter())
@@ -233,23 +233,23 @@ impl View {
         })
     }
 
-    /// Whether the byte at `offset` of the program is a copy of code of the file.
+    /// True if the program byte at `offset` is a copy of the file's code.
     pub(crate) fn is_copy(&self, offset: u32) -> bool {
         self.piece_at(offset) == Some(Piece::Copy)
     }
 
-    /// Where the byte at `offset` of the program is in the file. A copy is where it is copied from, glue where the file is.
+    /// The file position of the program byte at `offset`. A copy maps to its source, and glue to its file position.
     pub fn in_file(&self, offset: u32) -> u32 {
         self.segment_at(offset)
             .map_or(self.original.len() as u32, |it| it.place_of(offset))
     }
 
-    /// Whether the byte at `offset` is glue.
+    /// True if the byte at `offset` is glue.
     pub(crate) fn is_glue(&self, offset: u32) -> bool {
         self.piece_at(offset) == Some(Piece::Glue)
     }
 
-    /// The tokens that rules see, of `scanned`: those of what is written as code, and those of the markup.
+    /// The tokens of `scanned` that rules see: the code's source tokens, and the markup's.
     pub(crate) fn tokens(&self, scanned: Vec<RawToken>) -> Vec<RawToken> {
         let written = scanned.into_iter().filter(|it| {
             it.start < self.trailer && self.piece_at(it.start) == Some(Piece::Original)
@@ -257,7 +257,7 @@ impl View {
         merge(written, &self.tokens)
     }
 
-    /// The tokens of `scanned` that are in copies of code of the file.
+    /// The tokens of `scanned` that are in copies of the file's code.
     pub(crate) fn copies(&self, scanned: &[RawToken]) -> Vec<RawToken> {
         let copied = scanned
             .iter()
@@ -265,7 +265,7 @@ impl View {
         copied.copied().collect()
     }
 
-    /// The comments that rules see, of `scanned`: none that glue opens, and the line comments that end scripts.
+    /// The comments of `scanned` that rules see: none that glue opens, plus the line comments that end scripts.
     pub(crate) fn comments(&self, scanned: Vec<RawToken>) -> Vec<RawToken> {
         let written = scanned.into_iter().filter(|it| {
             it.start < self.trailer && self.piece_at(it.start) == Some(Piece::Original)
@@ -279,9 +279,9 @@ impl View {
     }
 }
 
-/// Where the byte at `offset` of the file is in the program that `segments` make of it: in the segment that is written as it
-/// is and has it, or else the first one that ends behind it. The end of the program, if none does. A program can have what
-/// is written in another order than the file: that in which types are checked has the scripts first.
+/// The position of the file byte at `offset` in the program that `segments` build from it: in the source segment that
+/// contains it, or else the first segment that ends after it, or the end of the program if none does. A program can
+/// have the source text in a different order than the file: the type-checked one has the scripts first.
 pub fn in_program(segments: &[Segment], offset: u32) -> u32 {
     let mut written = segments.iter().filter(|it| it.piece == Piece::Original);
     let has = |it: &&Segment| it.from <= offset && offset < it.from + it.len;
@@ -300,7 +300,7 @@ fn insert_sorted(list: &mut Vec<u32>, at: u32) {
     }
 }
 
-/// `a` and `b`, which are each in order, in order.
+/// Merges `a` and `b`, which are each sorted, into one sorted list.
 fn merge(a: impl Iterator<Item = RawToken>, b: &[RawToken]) -> Vec<RawToken> {
     let mut out: Vec<RawToken> = Vec::with_capacity(b.len());
     let mut rest = b.iter().copied().peekable();

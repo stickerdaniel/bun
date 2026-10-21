@@ -207,40 +207,41 @@ pub struct LintMessage {
     /// comments. This is the message's 1-based position in that sequence. 0 means it doesn't come from a rule and is
     /// printed first. `u32::MAX` means it's about a comment.
     pub reported: u32,
-    /// What text its places, its fix, its suggestions, its labels and its claim are in.
+    /// The text that its positions, fix, suggestions, labels and claim are in.
     pub domain: Domain,
-    /// Of one in the [file](Domain::Original) that a program is lowered from, while that program is linted: where it starts in
-    /// the program, which is where the comments of the program apply to it. Lowering keeps the order of what is written, so it
-    /// is among the messages of the program where it is among those of the file.
+    /// For a message in the [file](Domain::Original) a program is lowered from, while that program is linted: its start
+    /// in the program, which is where the program's comments apply to it. Lowering keeps source order, so it's ordered
+    /// among the program's messages as it is among the file's.
     pub anchor: Option<(u32, u32)>,
-    /// Of a message of ESLint's own `Linter`: on what it was reported, which orders it among the messages of the rules here that
-    /// start at the same place ([`LintOptions::residual`](super::LintOptions::residual)). Of a message of a rule here in a file
-    /// that is linted again for the rules that read other files ([`LintOptions::again`](super::LintOptions::again)): on what
-    /// ESLint would have reported it, which orders what those report then among it.
+    /// For a message from ESLint's own `Linter`: what it was reported on, which orders it among the native rules'
+    /// messages that start at the same position ([`LintOptions::residual`](super::LintOptions::residual)). For a native
+    /// rule's message in a file that's linted again for the rules that read other files
+    /// ([`LintOptions::again`](super::LintOptions::again)): what ESLint would have reported it on, which orders those
+    /// rules' reports among it.
     pub reported_on: Option<ReportedOn>,
 }
 
-/// When ESLint's traversal reported a message: in a listener of a node, `when` ([`When::Entering`], [`When::Leaving`],
-/// [`When::LeavingCodePath`], [`When::AtTheEnd`] or [`When::AfterTheEnd`]), whether the node starts before the message, where
-/// it ends, in the text of [`LintMessage::domain`], how many of its ancestors have its range (`None`: not known), the key of
-/// the listener (none for an event of a code path), and where the listener is among those of the node.
+/// When ESLint's traversal reported a message: in a node's listener, `when` ([`When::Entering`], [`When::Leaving`],
+/// [`When::LeavingCodePath`], [`When::AtTheEnd`] or [`When::AfterTheEnd`]), whether the node starts before the message,
+/// where it ends in [`LintMessage::domain`]'s text, how many of its ancestors have its range (`None` if unknown), the
+/// listener's key (none for a code path event), and the listener's position among the node's listeners.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ReportedOn {
     pub when: crate::rule::When,
     pub is_outer: bool,
     pub end: u32,
     pub nesting: Option<u8>,
-    /// How many children of the node's parent that ESLint visits before it have its range.
+    /// How many of the node's parent's children that ESLint visits before it have its range.
     pub twin: u8,
     pub selector: Option<Box<[u8]>>,
     pub stage: crate::runner::Stage,
-    /// Of a rule here: where it is among the rules of the configuration, as [`merge_with_residual`](super::merge_with_residual)
-    /// counts. Of one of ESLint's own `Linter` the configuration says it.
+    /// For a native rule, its position among the config's rules, as [`merge_with_residual`](super::merge_with_residual)
+    /// counts. For a message from ESLint's own `Linter`, its rule's position in the config.
     pub rank: Option<u64>,
 }
 
 impl LintMessage {
-    /// Where the comments of the linted text apply to it: [`LintMessage::anchor`], or where it starts.
+    /// Where the linted text's comments apply to it: [`LintMessage::anchor`], or its start.
     #[inline]
     pub fn place_in_linted(&self) -> (u32, u32) {
         match (self.domain, self.anchor) {
@@ -249,7 +250,7 @@ impl LintMessage {
         }
     }
 
-    /// [`LintMessage::sort`] by [`LintMessage::place_in_linted`]: for the comments of the linted text.
+    /// [`LintMessage::sort`] by [`LintMessage::place_in_linted`], for the linted text's comments.
     pub fn sort_in_linted(messages: &mut [LintMessage]) {
         let place = |it: &LintMessage| {
             let (line, column) = it.place_in_linted();
@@ -384,7 +385,7 @@ pub(crate) trait Positions {
     /// The line, and the 1-based column.
     fn position(&self, offset: u32) -> (u32, u32);
 
-    /// The same for `span`'s start and end.
+    /// Same, for `span`'s start and end.
     #[inline]
     fn positions(&self, span: Span) -> ((u32, u32), (u32, u32)) {
         (self.position(span.start), self.position(span.end))

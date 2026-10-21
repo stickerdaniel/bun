@@ -155,12 +155,12 @@ pub enum TokenKind {
     Block,
     /// `#!..` on the first line
     Shebang,
-    /// In the markup of a Svelte component, as svelte-eslint-parser has them: a word of text, the value of an attribute, the
+    /// In a Svelte component's markup, as svelte-eslint-parser has them: a word of text, an attribute value, the
     /// contents of `<style>`.
     HtmlText,
-    /// The name of an element or of an attribute.
+    /// An element's or attribute's name.
     HtmlIdentifier,
-    /// `<!-- .. -->`, which is a token and not a comment.
+    /// `<!-- .. -->`, which is a token, not a comment.
     HtmlComment,
     /// `#if`, `:else`, `/each`, `@html`, `then`.
     MustacheKeyword,
@@ -195,7 +195,7 @@ impl RawToken {
 pub(crate) struct TokenStore {
     tokens: OnceCell<Vec<RawToken>>,
     comments: OnceCell<Vec<RawToken>>,
-    /// Of the copies of code that a view hides: [`File::copied_tokens_in`].
+    /// The tokens of the code copies a view hides: [`File::copied_tokens_in`].
     copies: OnceCell<Vec<RawToken>>,
 }
 
@@ -482,8 +482,8 @@ impl<'a> File<'a> {
         })
     }
 
-    /// The tokens at `span` of the program of the copies of code that its view hides, which rules don't see: as they are in
-    /// the code that they are copies of, for the tree of the component.
+    /// The program tokens at `span` in the code copies its view hides, which rules don't see, as they are in the code
+    /// they copy, for the component's tree.
     pub(crate) fn copied_tokens_in(&'a self, span: Span) -> Tokens<'a> {
         self.raw_tokens();
         let store = self.lazy.tokens.get();
