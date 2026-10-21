@@ -6850,6 +6850,11 @@ describe.concurrent("eslint-plugin-svelte's native syntax rules", () => {
         `new Proxy({}, { ownKeys() { throw new Error("keys failure"); } })`,
         "keys failure",
       ],
+      [
+        "a function whose listener throws as it is read",
+        `Object.defineProperty(() => {}, "Program", { enumerable: true, get() { throw new Error("getter failure"); } })`,
+        "getter failure",
+      ],
     ].flatMap(([what, listeners, ifFirst]) =>
       [true, false].flatMap(withTraverser =>
         ["bad", "native"].map(first => [what, withTraverser, first, listeners, first === "bad" ? ifFirst : loading]),
@@ -6874,6 +6879,33 @@ describe.concurrent("eslint-plugin-svelte's native syntax rules", () => {
       const result = await lint(files, ["-f", "json", "a.svelte"], []);
       expect(result.stderr).toBe(`error: ${said}\nOccurred while linting <dir>/a.svelte`);
       expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // `local/bad` returns its listeners as properties of a function, which ESLint reads like an object. `svelte/late`,
+  // which has no native port, has ESLint run `local/bad` too. ESLint reports on leaving the `Program` after
+  // `svelte/no-at-html-tags` reports on entering `{@html x}` at the same position, whatever the rule order. The
+  // expected output is what ESLint 10.11.0 says with the same rules.
+  test(
+    "a rule that only ESLint runs and returns its listeners on a function reports in ESLint's order",
+    async () => {
+      const files = {
+        ...svelteRules("{@html x}\n", {}),
+        ...sveltePorts(`late: { create: () => ({}) },`),
+        ...eslintTen(false),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const bad = { create: context => Object.assign(() => {}, { "Program:exit"(node) { context.report({ node, message: "Bad." }); } }) };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { svelte, local: { rules: { bad } } },
+            rules: { "local/bad": "error", "svelte/no-at-html-tags": "error", "svelte/late": "error" } }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"]);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 1:1 svelte/no-at-html-tags `{@html}` can lead to XSS attack.\na.svelte: 1:1 local/bad Bad.",
+      );
+      expect(result.exitCode).toBe(1);
     },
     timeout,
   );
@@ -10322,8 +10354,8 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // A processor from a plugin other than eslint-plugin-svelte gets the component, whose `sv/late` only ESLint runs. So
-  // ESLint runs `local/seen` too, whose services the host lacks, and the processor gets both rules' reports there.
+  // A processor from a plugin other than eslint-plugin-svelte has ESLint lint the component with all its rules, so
+  // `local/seen` gets the services it asks for, and the processor gets both rules' reports.
   test(
     "a rule that asks for services on a component a processor receives runs in ESLint, under the processor",
     async () => {
@@ -10362,9 +10394,9 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // `sv/late` only ESLint runs, so it runs `local/seen` too, which the host couldn't run without the services it asks
-  // for. Each runs once, and so does the processor from a plugin other than eslint-plugin-svelte, for each time a fix
-  // has the component linted again. The expected output is what ESLint 10.11.0 does with the same rules and processor.
+  // A processor from a plugin other than eslint-plugin-svelte has ESLint lint the component with all its rules. Each
+  // runs once, and so does the processor, for each time a fix has the component linted again. The expected output is
+  // what ESLint 10.11.0 does with the same rules and processor.
   test.each([false, true])(
     "a rule that asks for services alongside one that only ESLint runs runs once, under the processor (--fix: %p)",
     async fix => {
@@ -10420,22 +10452,24 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // A processor from a plugin other than eslint-plugin-svelte gets every component, including one on which ESLint runs
-  // no rule: `local/plain` runs in the host, `sv/no-at-html-tags` natively. If `local/plain` asks for services the host
-  // lacks, ESLint runs it on what the processor found, which the processor still gets once, and once more for each time
-  // a fix has the component linted again. The expected output is what ESLint 10.11.0 does with the same rules and
-  // processor.
+  // A processor from a plugin other than eslint-plugin-svelte has ESLint lint the component with all its rules, also
+  // `sv/no-at-html-tags`, which would otherwise run natively, here a stand-in that reports where the real one does. The
+  // processor gets the component once, and once more for each time a fix has it linted again. The expected output is
+  // what ESLint 10.11.0 does with the same rules and processor.
   test.each([
     [false, false],
     [false, true],
     [true, false],
     [true, true],
   ])(
-    "a processor of another plugin gets a component without a rule that only ESLint runs (asks for services: %p, --fix: %p)",
+    "a processor of another plugin gets a component once per pass (asks for services: %p, --fix: %p)",
     async (asks, fix) => {
       const files = {
         ...svelteParser,
-        ...sveltePorts(),
+        ...sveltePackage(`{ "no-at-html-tags": { create: ({ sourceCode, report }) => ({ Program() {
+          const column = sourceCode.text.indexOf("{@html");
+          report({ node: { loc: { start: { line: 1, column } } }, message: "\`{@html}\` can lead to XSS attack." });
+        } }) } }`),
         ...eslintTen(true),
         "eslint.config.mjs": `
           import { appendFileSync } from "node:fs";
@@ -10475,6 +10509,76 @@ describe.concurrent("component service refusals", () => {
         fix ? "preprocess\npostprocess\npreprocess\npostprocess\n" : "preprocess\npostprocess\n",
       );
       expect(result.files["a.svelte"]).toBe(fix ? "<p>after</p>{@html x}\n" : "<p>before</p>{@html x}\n");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // A block that a processor from a plugin other than eslint-plugin-svelte returns with a name is linted as the file
+  // `a.svelte/block.js`, with the config for that path, which turns on `no-unused-vars`. The expected output is what
+  // ESLint 10.11.0 does with the same config.
+  test(
+    "a processor of another plugin has a named block linted with the block's config",
+    async () => {
+      const files = {
+        ...svelteParser,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const processor = {
+            preprocess: () => [{ text: "const x = 1;", filename: "block.js" }],
+            postprocess: lists => lists.flat().map(it => ({ ...it, message: "processed: " + it.message })),
+          };
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser }, plugins: { svelte: { processors: { svelte: processor } } },
+              processor: "svelte/svelte", rules: { "no-undef": "error" } },
+            { files: ["**/*.svelte/*.js"], rules: { "no-unused-vars": "error" } },
+          ];`,
+        "a.svelte": "<p>hello</p>\n",
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"]);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 1:7 no-unused-vars processed: 'x' is assigned a value but never used.",
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // A processor from a plugin other than eslint-plugin-svelte has ESLint lint the component, so `import/no-cycle` and
+  // `import/named`, rules about modules, here stand-ins that report what eslint-plugin-import 2.32.0 does, report the
+  // cycle through b.js and the missing export there, and the processor gets both reports. The expected output is what
+  // ESLint 10.11.0 does with eslint-plugin-import.
+  test(
+    "a processor of another plugin gets the reports of the rules about modules",
+    async () => {
+      const files = {
+        ...svelteParser,
+        ...eslintTen(true),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const at = (line, column, message) => ({ create: ({ report }) => ({ Program() {
+            report({ node: { loc: { start: { line, column } } }, message });
+          } }) });
+          const rules = { "no-cycle": at(2, 2, "Dependency cycle detected."), named: at(2, 14, "missing not found in './b.js'") };
+          const processor = {
+            preprocess: text => [text],
+            postprocess: ([messages]) => messages.map(it => ({ ...it, message: "processed: " + it.message })),
+          };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser },
+            plugins: { svelte: { processors: { svelte: processor } }, import: { meta: { name: "eslint-plugin-import" }, rules } },
+            processor: "svelte/svelte",
+            settings: { "import/parsers": { espree: [".js"] } },
+            rules: { "import/no-cycle": "error", "import/named": "error" } }];`,
+        "a.svelte": '<script>\n  import { b, missing } from "./b.js";\n</script>\n{b}{missing}\n',
+        "b.js": 'import A from "./a.svelte";\nexport const b = A;\n',
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"]);
+      expect(summary(result.raw)).toBe(
+        [
+          "a.svelte: 2:3 import/no-cycle processed: Dependency cycle detected.",
+          "a.svelte: 2:15 import/named processed: missing not found in './b.js'",
+        ].join("\n"),
+      );
       expect(result.exitCode).toBe(1);
     },
     timeout,

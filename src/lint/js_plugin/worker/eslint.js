@@ -322,7 +322,8 @@ function createTraced(rule, context) {
   // ESLint throws itself if `create` returns nothing.
   if (listeners === null || listeners === undefined) return listeners;
   if (!traverses) settingUp = null;
-  if (typeof listeners !== "object") return listeners;
+  // ESLint reads the listeners of any other value with `Object.keys`, a function's too.
+  if (typeof listeners !== "object" && typeof listeners !== "function") return listeners;
   return tracedListeners(ruleId, listeners);
 }
 
