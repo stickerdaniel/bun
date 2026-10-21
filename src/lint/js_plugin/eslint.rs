@@ -27,8 +27,8 @@ mod call {
 /// First bytes of a call's result, numbered after those in `processor.rs`.
 const NEEDS_CONFIGURATION: u8 = b'4';
 pub(super) const NOT_INSTALLED: u8 = b'5';
-/// What a traced rule of [`Text::only`] threw: the id of the rule that ESLint was setting up, or nothing once a listener has
-/// run, a line break, then the message.
+/// What a traced rule of [`Text::only`] threw: the id of the rule that ESLint was setting up, or nothing once every rule is set
+/// up, a line break, then the message.
 const THROWN_BY_RULES: u8 = b'8';
 
 pub(super) const PLUGIN_PROTOCOL_ERROR: &[u8] =
@@ -133,7 +133,7 @@ impl Host<'_> {
                         break;
                     };
                     let thrown_while = match rule {
-                        [] => ThrownWhile::Listening,
+                        [] => ThrownWhile::AfterSetUp,
                         rule => ThrownWhile::SettingUp(rule.into()),
                     };
                     return Err(EslintFailure::Thrown(why.to_vec(), Some(thrown_while)));
