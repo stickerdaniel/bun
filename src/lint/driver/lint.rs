@@ -607,7 +607,7 @@ impl Context<'_, '_> {
                     Some(framework) => self.verify_scripts(framework, &path, text, &config),
                     None if is_component => match &loaded {
                         Some(loaded) => {
-                            let residual = self.residual_of_component(&config, text, &path);
+                            let residual = self.component_residual(&config, text, &path);
                             self.verify_component_with(
                                 loaded,
                                 &path,

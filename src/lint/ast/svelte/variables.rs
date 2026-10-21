@@ -134,7 +134,7 @@ pub enum Origin {
 struct ReferenceData {
     origin: Origin,
     /// The program reference, or `NONE`.
-    of_program: u32,
+    program_reference: u32,
     name: Atom,
     /// The identifier's span in the program.
     span: Span,
@@ -172,9 +172,9 @@ pub struct ComponentVariables {
     /// All references, sorted by their start in the component.
     references: Vec<ReferenceData>,
     /// The view reference for each program reference, or `NONE`.
-    of_program: Vec<u32>,
+    program_reference: Vec<u32>,
     /// The variable for each symbol, or `NONE`.
-    of_symbol: Vec<u32>,
+    symbol_variables: Vec<u32>,
     /// `scope.set`: the variable for a name in a scope.
     by_name: FxHashMap<(u32, u32), u32>,
     /// The start of each `ComputedVariable`'s assignment, the assignment, and the variable. Sorted.
@@ -345,7 +345,7 @@ impl ComponentVariables {
         let is_copy = |at: u32| view.is_some_and(|it| it.is_copy(at));
         let in_file = |at: u32| view.map_or(at, |it| it.in_file(at));
         let mut it = ComponentVariables {
-            of_symbol: vec![NONE; file.symbol_key_limit()],
+            symbol_variables: vec![NONE; file.symbol_key_limit()],
             ..ComponentVariables::default()
         };
         // The stores' `$x` variables, and the matching `x`: the lowering calls a helper with both, `helper(x, $x)`.
@@ -447,7 +447,7 @@ impl ComponentVariables {
             }
             for (data, _) in list {
                 if let VariableOrigin::Symbol(symbol) = data.origin
-                    && let Some(slot) = it.of_symbol.get_mut(symbol as usize)
+                    && let Some(slot) = it.symbol_variables.get_mut(symbol as usize)
                 {
                     *slot = it.variables.len() as u32;
                 }
@@ -464,7 +464,7 @@ impl ComponentVariables {
             })
             .collect();
         hidden.sort_unstable();
-        it.of_program = vec![NONE; file.references().len()];
+        it.program_reference = vec![NONE; file.references().len()];
         let mut class_variables: Vec<(Packed, u32)> = Vec::new();
         for (variable, at) in it.variables.iter().zip(0..) {
             if let VariableOrigin::NameInClass(class) = variable.origin {
@@ -501,7 +501,10 @@ impl ComponentVariables {
                         was_write_only = reference.is_write_only();
                         flags.remove(ReferenceFlags::WRITE);
                         flags.insert(ReferenceFlags::READ);
-                        it.of_symbol.get(base as usize).copied().unwrap_or(NONE)
+                        it.symbol_variables
+                            .get(base as usize)
+                            .copied()
+                            .unwrap_or(NONE)
                     }
                     None => match reference.variable().map(|it| it.kind()) {
                         Some(VariableKind::NameInClass { class, .. }) => {
@@ -510,7 +513,11 @@ impl ComponentVariables {
                                 .find(|it| it.0 == class)
                                 .map_or(NONE, |it| it.1)
                         }
-                        _ => it.of_symbol.get(symbol.key()).copied().unwrap_or(NONE),
+                        _ => it
+                            .symbol_variables
+                            .get(symbol.key())
+                            .copied()
+                            .unwrap_or(NONE),
                     },
                 },
             };
@@ -524,12 +531,12 @@ impl ComponentVariables {
                 *first = id;
                 unlisted.push(id);
             }
-            if let Some(slot) = it.of_program.get_mut(index as usize) {
+            if let Some(slot) = it.program_reference.get_mut(index as usize) {
                 *slot = id;
             }
             it.references.push(ReferenceData {
                 origin,
-                of_program: index,
+                program_reference: index,
                 name: reference.name().atom(),
                 span,
                 key: in_file(span.start),
@@ -576,7 +583,7 @@ impl ComponentVariables {
         // `variable.references`, as the scope manager creates them from that script.
         let mut listed: Vec<u32> = Vec::new();
         for (reference, visited) in file.references_as_visited().zip(0u32..) {
-            let Some(&id) = it.of_program.get(reference.index()) else {
+            let Some(&id) = it.program_reference.get(reference.index()) else {
                 continue;
             };
             let Some(data) = it.references.get(id as usize) else {
@@ -655,7 +662,7 @@ impl ComponentVariables {
                 };
                 let is_marked = reference.origin == Origin::Store && reference.was_write_only;
                 let is_first_name = reference.origin == Origin::Written
-                    && Reference::at_index(file, reference.of_program as usize).is_some_and(
+                    && Reference::at_index(file, reference.program_reference as usize).is_some_and(
                         |it| matches!(it.node(), Node::Pat(pat) if pat.span() == first),
                     );
                 !is_marked && !is_first_name
@@ -666,7 +673,7 @@ impl ComponentVariables {
             let id = it.references.len() as u32;
             it.references.push(ReferenceData {
                 origin: Origin::MarkedUsed,
-                of_program: NONE,
+                program_reference: NONE,
                 name: data.name,
                 span: first,
                 key: in_file(first.start),
@@ -755,7 +762,11 @@ impl ComponentVariables {
             let Some(symbol) = top.get_name(file.name(name)) else {
                 continue;
             };
-            let variable = it.of_symbol.get(symbol.key()).copied().unwrap_or(NONE);
+            let variable = it
+                .symbol_variables
+                .get(symbol.key())
+                .copied()
+                .unwrap_or(NONE);
             let (Some(data), Some(seen)) = (
                 it.variables.get_mut(variable as usize),
                 has_prop.get_mut(variable as usize),
@@ -768,7 +779,7 @@ impl ComponentVariables {
             let id = it.references.len() as u32;
             it.references.push(ReferenceData {
                 origin: Origin::Prop,
-                of_program: NONE,
+                program_reference: NONE,
                 name,
                 span,
                 key: in_file(span.start),
@@ -942,7 +953,7 @@ impl<'a> SvelteVariable<'a> {
     /// The program's symbol for it, if any. For a class name in its own scope, the enclosing symbol.
     pub fn symbol(self) -> Option<Symbol<'a>> {
         match self.data()?.origin {
-            VariableOrigin::Symbol(key) => Some(Symbol::of_key(self.file, key as usize)),
+            VariableOrigin::Symbol(key) => Some(Symbol::from_key(self.file, key as usize)),
             VariableOrigin::NameInClass(class) => match class.unpack(self.file) {
                 Node::Class(class) => class.symbol(),
                 _ => None,
@@ -985,13 +996,13 @@ impl<'a> SvelteVariable<'a> {
             Of::Global(name) => name,
             Of::Local(_) => Atom::NONE,
         };
-        let of_global = (globals.iter().zip(0u32..))
+        let global_variables = (globals.iter().zip(0u32..))
             .filter(move |(it, _)| it.variable == NONE && it.name == global)
             .map(|it| it.1);
         listed
             .iter()
             .copied()
-            .chain(of_global)
+            .chain(global_variables)
             .map(move |id| SvelteReference { file, id })
     }
 }
@@ -1122,7 +1133,7 @@ impl<'a> SvelteReference<'a> {
         let data = self.data()?;
         match data.origin {
             Origin::Written | Origin::Store | Origin::Snippet => {
-                Reference::at_index(self.file, data.of_program as usize)
+                Reference::at_index(self.file, data.program_reference as usize)
             }
             Origin::Prop | Origin::MarkedUsed => None,
         }
@@ -1208,7 +1219,10 @@ impl<'a> File<'a> {
     /// The view reference for the program reference `reference`. `None` for one in synthesized code, and for the core's
     /// prop writes.
     pub fn svelte_reference(&'a self, reference: Reference<'a>) -> Option<SvelteReference<'a>> {
-        let id = *self.svelte_variables()?.of_program.get(reference.index())?;
+        let id = *self
+            .svelte_variables()?
+            .program_reference
+            .get(reference.index())?;
         (id != NONE).then_some(SvelteReference { file: self, id })
     }
 
@@ -1261,7 +1275,10 @@ impl<'a> File<'a> {
 
     /// `symbol`'s variable in the view. `None` for one that only the lowering declares.
     pub fn svelte_variable_of(&'a self, symbol: Symbol<'a>) -> Option<SvelteVariable<'a>> {
-        let id = *self.svelte_variables()?.of_symbol.get(symbol.key())?;
+        let id = *self
+            .svelte_variables()?
+            .symbol_variables
+            .get(symbol.key())?;
         (id != NONE).then_some(SvelteVariable {
             file: self,
             of: Of::Local(id),

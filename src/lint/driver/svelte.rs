@@ -127,23 +127,23 @@ impl Residual {
     /// The residual for the `.svelte.js` and `.svelte.ts` files `config` applies to: the JavaScript plugin rules, which
     /// get what only svelte-eslint-parser provides. The native rules run on the native program, which has types where
     /// the config asks for them.
-    pub(crate) fn of_script(config: &ResolvedConfig) -> Option<Residual> {
+    pub(crate) fn for_script(config: &ResolvedConfig) -> Option<Residual> {
         Residual::with(config, false)
     }
 
-    /// With `of_components`, the native rules that need types are included and the native eslint-plugin-svelte rules
+    /// With `for_components`, the native rules that need types are included and the native eslint-plugin-svelte rules
     /// aren't.
-    fn with(config: &ResolvedConfig, of_components: bool) -> Option<Residual> {
+    fn with(config: &ResolvedConfig, for_components: bool) -> Option<Residual> {
         let mut on = (config.js_rules.iter()).filter(|it| {
             let rule = &it.configured.rule;
             it.severity != Severity::Off
-                && !(of_components
+                && !(for_components
                     && (native_for(config, rule).is_some() || runs_in_host(config, rule)))
         });
         let mut names: Vec<Box<[u8]>> =
             on.clone().map(|it| it.configured.rule.id.clone()).collect();
         let typed_here = (config.configured())
-            .filter(|_| of_components)
+            .filter(|_| for_components)
             .filter(|it| it.severity != Severity::Off && it.entry.meta.requires_types)
             .map(|it| match it.name() {
                 Some(name) => Box::from(&name[..]),
@@ -193,12 +193,12 @@ impl Residual {
 
     /// `of`, the residual of `config`, plus the JavaScript plugin rules that are off there and that a comment in `text`
     /// turns on, because ESLint runs those on the file too. `allows` is true if comments can configure rules (no
-    /// `--no-inline-config`). For `of_components`, see [`Residual::with`].
-    fn with_comments_of(
+    /// `--no-inline-config`). For `for_components`, see [`Residual::with`].
+    fn with_comment_rules(
         of: Option<Arc<Residual>>,
         config: &ResolvedConfig,
         text: &[u8],
-        (allows, of_components): (bool, bool),
+        (allows, for_components): (bool, bool),
     ) -> Option<Arc<Residual>> {
         if !allows || config.linter.no_inline_config {
             return of;
@@ -207,7 +207,7 @@ impl Residual {
         let mut added = (turned_on.iter())
             .filter_map(|id| config.find_js_rule(id).flatten())
             .filter(|rule| of.as_ref().is_none_or(|it| !it.has(&rule.id)))
-            .filter(|rule| !(of_components && native_for(config, rule).is_some()))
+            .filter(|rule| !(for_components && native_for(config, rule).is_some()))
             .peekable();
         if added.peek().is_none() {
             return of;
@@ -246,7 +246,7 @@ pub(crate) fn is_typed_by_comments(target: &Target, allows: bool) -> bool {
     let is_component = is_native(&target.path, config);
     let configured = match is_component {
         true => Residual::of(config),
-        false if is_script(&target.path, config) => Residual::of_script(config),
+        false if is_script(&target.path, config) => Residual::for_script(config),
         false => return false,
     };
     if configured.is_some_and(|it| it.is_typed)
@@ -258,7 +258,7 @@ pub(crate) fn is_typed_by_comments(target: &Target, allows: bool) -> bool {
     let Ok(text) = crate::fs::read(&target.path) else {
         return false;
     };
-    Residual::with_comments_of(None, config, &text, (allows, is_component))
+    Residual::with_comment_rules(None, config, &text, (allows, is_component))
         .is_some_and(|it| it.is_typed)
 }
 
@@ -287,7 +287,7 @@ fn name_in_svelte_plugin<'r>(
     plugin
         .module
         .as_deref()
-        .filter(|it| is_of_svelte_plugin(it))?;
+        .filter(|it| is_svelte_plugin_module(it))?;
     let skipped = plugin.name.len() + usize::from(!plugin.name.is_empty());
     rule.id.get(skipped..)
 }
@@ -295,7 +295,7 @@ fn name_in_svelte_plugin<'r>(
 /// True if `rule`, a JavaScript plugin rule, runs in the native plugin host on natively linted components, on the
 /// svelte-eslint-parser tree that `bun_lint::estree` builds from the component and its program. That's any rule not
 /// from eslint-plugin-svelte, which reads things only svelte-eslint-parser has. It only applies where ESLint runs no
-/// rule on the component: if it runs one ([`Context::residual_of_component`]), or a hosted rule asks for parser
+/// rule on the component: if it runs one ([`Context::component_residual`]), or a hosted rule asks for parser
 /// services ([`NeedsServices`]), ESLint runs all of them on that component.
 fn runs_in_host(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> bool {
     name_in_svelte_plugin(config, rule).is_none()
@@ -331,15 +331,15 @@ pub(crate) fn is_answered_here(config: &ResolvedConfig, rule: &Arc<js_plugin::Ru
 fn first_svelte_rule(config: &ResolvedConfig) -> Option<Vec<u8>> {
     config.entries().find_map(|it| match it {
         Entry::Js(rule) if name_in_svelte_plugin(config, &rule.configured.rule).is_some() => {
-            made_by_eslint(&it)
+            created_by_eslint(&it)
         }
-        Entry::Native(rule) if rule.entry.meta.plugin == Plugin::Svelte => made_by_eslint(&it),
+        Entry::Native(rule) if rule.entry.meta.plugin == Plugin::Svelte => created_by_eslint(&it),
         _ => None,
     })
 }
 
 /// The id of `entry`'s rule, if it's on, because then ESLint creates it.
-fn made_by_eslint(entry: &Entry<'_>) -> Option<Vec<u8>> {
+fn created_by_eslint(entry: &Entry<'_>) -> Option<Vec<u8>> {
     match entry {
         Entry::Js(rule) if rule.severity != Severity::Off => Some(rule.configured.rule.id.to_vec()),
         Entry::Native(rule) if rule.severity != Severity::Off => Some(match rule.name() {
@@ -353,11 +353,11 @@ fn made_by_eslint(entry: &Entry<'_>) -> Option<Vec<u8>> {
 /// True if ESLint creates the rule `thrower`, which threw while being created, before the rule `rule`. It creates them
 /// in `config` order, and the first one that throws is the file's error. A throw after every rule is set up (`None`),
 /// while parsing selectors or calling listeners, comes after all of that.
-fn is_made_before(config: &ResolvedConfig, thrower: Option<&[u8]>, rule: &[u8]) -> bool {
+fn is_created_before(config: &ResolvedConfig, thrower: Option<&[u8]>, rule: &[u8]) -> bool {
     let Some(thrower) = thrower else {
         return false;
     };
-    let mut made = config.entries().filter_map(|it| made_by_eslint(&it));
+    let mut made = config.entries().filter_map(|it| created_by_eslint(&it));
     made.find(|it| it == thrower || it == rule)
         .is_some_and(|it| it == thrower && it != rule)
 }
@@ -377,12 +377,12 @@ fn thrower(linted: &LintResult) -> Option<&[u8]> {
 }
 
 /// The rules in `hosted`, which are in `config` order, that ESLint creates before the rule `rule`.
-fn made_before<'r>(
+fn created_before<'r>(
     config: &ResolvedConfig,
     hosted: &[&'r ConfiguredJsRule],
     rule: &[u8],
 ) -> Vec<&'r ConfiguredJsRule> {
-    let earlier: Vec<Vec<u8>> = (config.entries().filter_map(|it| made_by_eslint(&it)))
+    let earlier: Vec<Vec<u8>> = (config.entries().filter_map(|it| created_by_eslint(&it)))
         .take_while(|it| it != rule)
         .collect();
     (hosted.iter().copied())
@@ -391,7 +391,7 @@ fn made_before<'r>(
 }
 
 /// True if the module at `path` is part of the eslint-plugin-svelte package.
-pub(crate) fn is_of_svelte_plugin(path: &[u8]) -> bool {
+pub(crate) fn is_svelte_plugin_module(path: &[u8]) -> bool {
     let path = paths::from_native(path);
     let package = strings::last_index_of(&path, b"/node_modules/").and_then(|at| path.get(at..));
     package.is_some_and(|it| it.starts_with(b"/node_modules/eslint-plugin-svelte/"))
@@ -475,13 +475,13 @@ impl Shared {
         residual
     }
 
-    /// [`Residual::of_script`] for the files that `config`, from [`Shared::config_for_script`], applies to.
-    fn residual_of_script(&self, config: &Arc<ResolvedConfig>) -> Option<Arc<Residual>> {
+    /// [`Residual::for_script`] for the files that `config`, from [`Shared::config_for_script`], applies to.
+    fn script_residual(&self, config: &Arc<ResolvedConfig>) -> Option<Arc<Residual>> {
         let mut all = self.script_residuals.lock();
         if let Some(found) = all.iter().find(|it| Arc::ptr_eq(&it.0, config)) {
             return found.1.clone();
         }
-        let residual = Residual::of_script(config).map(Arc::new);
+        let residual = Residual::for_script(config).map(Arc::new);
         all.push((Arc::clone(config), residual.clone()));
         residual
     }
@@ -588,13 +588,13 @@ fn has_unknown_runes(options: &Json) -> bool {
 /// gives the plugin. Then it runs natively instead of in ESLint: the native rules leave it what the HTML comments and
 /// `settings.svelte.ignoreWarnings` disable, and it removes that from all reports ([`shared::Shared`]).
 pub(crate) fn processes_here(config: &ResolvedConfig) -> bool {
-    let of_plugin = config
+    let named_plugin = config
         .processor_location
         .as_ref()
-        .and_then(|it| it.of_plugin.as_ref());
-    of_plugin.is_some_and(|(module, name)| {
+        .and_then(|it| it.named_plugin.as_ref());
+    named_plugin.is_some_and(|(module, name)| {
         matches!(&name[..], b"svelte" | b".svelte")
-            && module.as_deref().is_some_and(is_of_svelte_plugin)
+            && module.as_deref().is_some_and(is_svelte_plugin_module)
     })
 }
 
@@ -674,14 +674,14 @@ impl Context<'_, '_> {
     /// comment in `text` turns on. If it has any, or if a comment configures a hosted rule with its own options or
     /// severity, ESLint also runs every rule that would [run in the host](runs_in_host). Nothing learned from another
     /// file about a rule counts here, so a component's route doesn't depend on file order.
-    pub(crate) fn residual_of_component(
+    pub(crate) fn component_residual(
         &self,
         config: &Arc<ResolvedConfig>,
         text: &[u8],
         path: &[u8],
     ) -> Option<Arc<Residual>> {
         let of = self.svelte.residual_of(config);
-        let of = Residual::with_comments_of(of, config, text, (self.options.inline_config, true));
+        let of = Residual::with_comment_rules(of, config, text, (self.options.inline_config, true));
         let of = match self.typed_of(path, text, config).as_deref() {
             Some(TypedOutcome::Refused) => Residual::with_typed(of, config),
             _ => of,
@@ -722,13 +722,9 @@ impl Context<'_, '_> {
     }
 
     /// Same for the `.svelte.js` or `.svelte.ts` file `text`, with `config` from [`Shared::config_for_script`].
-    fn residual_of_script(
-        &self,
-        config: &Arc<ResolvedConfig>,
-        text: &[u8],
-    ) -> Option<Arc<Residual>> {
-        let of = self.svelte.residual_of_script(config);
-        Residual::with_comments_of(of, config, text, (self.options.inline_config, false))
+    fn script_residual(&self, config: &Arc<ResolvedConfig>, text: &[u8]) -> Option<Arc<Residual>> {
+        let of = self.svelte.script_residual(config);
+        Residual::with_comment_rules(of, config, text, (self.options.inline_config, false))
     }
 
     /// ESLint's `verifyText` for `text`, the component at `path` that [`route`] assigns to this side. `shown` is what's
@@ -743,7 +739,7 @@ impl Context<'_, '_> {
         config: &Arc<ResolvedConfig>,
         on_circular_fixes: &dyn Fn(&[u8]),
     ) -> Option<FileResult> {
-        let residual = self.residual_of_component(config, &text, path);
+        let residual = self.component_residual(config, &text, path);
         // The residual can't run without ESLint, so the component is handled like any file that needs `eslint`.
         if residual.is_some() && loaded.for_eslint.is_none() {
             return self.verify_processed_text(
@@ -763,7 +759,7 @@ impl Context<'_, '_> {
             on_circular_fixes,
             // A fix can change what the comments turn on.
             &mut |text, _| {
-                let residual = self.residual_of_component(config, text, path);
+                let residual = self.component_residual(config, text, path);
                 self.verify_component_with(loaded, path, text, config, residual.as_deref(), None)
             },
         );
@@ -776,7 +772,7 @@ impl Context<'_, '_> {
     /// ESLint's `verifyText` for `text`, the file at `path` that [is a script](is_script), with `config` from
     /// [`Shared::config_for_script`]. `shown` is what's printed. The native program stands in for
     /// svelte-eslint-parser's, and the native rules run on it. ESLint's own `Linter` runs the [rules that only it
-    /// runs](Residual::of_script) with svelte-eslint-parser, and their messages are merged with the native ones before
+    /// runs](Residual::for_script) with svelte-eslint-parser, and their messages are merged with the native ones before
     /// the file's comments are applied. `None` if the file [needs `eslint`](Context::needs_eslint).
     pub(crate) fn lint_script(
         &self,
@@ -786,7 +782,7 @@ impl Context<'_, '_> {
         config: &Arc<ResolvedConfig>,
         on_circular_fixes: &dyn Fn(&[u8]),
     ) -> Option<FileResult> {
-        let residual = (self.residual_of_script(config, &text)).filter(|_| {
+        let residual = (self.script_residual(config, &text)).filter(|_| {
             loaded.for_eslint.is_some() && loaded.routes(config, path) == Route::Native
         });
         let Some(first) = residual else {
@@ -808,7 +804,7 @@ impl Context<'_, '_> {
             // A fix can change what the comments turn on. If it turns off something they turned on, ESLint leaves it
             // off.
             &mut |text, _| {
-                let residual = self.residual_of_script(config, text);
+                let residual = self.script_residual(config, text);
                 let residual = residual.as_ref().unwrap_or(&first);
                 self.verify_script_with(loaded, path, text, config, residual)
             },
@@ -908,11 +904,11 @@ impl Context<'_, '_> {
         // before the one the residual was setting up.
         if let Some(linted) = residual.as_ref().filter(|it| it.thrown.is_some())
             && (fails_to_load.as_ref())
-                .is_none_or(|(rule, _)| is_made_before(base, thrower(linted), rule))
+                .is_none_or(|(rule, _)| is_created_before(base, thrower(linted), rule))
         {
             return Ok(residual.unwrap_or_default());
         }
-        let names = self.residual_of_component(base, text, path);
+        let names = self.component_residual(base, text, path);
         // When the file is linted again, those rules already ran the first time.
         let typed = again
             .is_none()
@@ -941,7 +937,7 @@ impl Context<'_, '_> {
         let filename = paths::resolve(self.cwd, path);
         let plugin = (base.js_plugins.iter())
             .filter_map(|it| it.module.as_deref())
-            .find(|it| is_of_svelte_plugin(it))
+            .find(|it| is_svelte_plugin_module(it))
             .map(<[u8]>::to_vec)
             .or_else(|| self.svelte.plugin_for_tests.clone());
         let experimental_async = (svelte_config.get(b"compilerOptions"))
@@ -1087,7 +1083,7 @@ impl Context<'_, '_> {
                 {
                     // ESLint creates the rules before that rule and runs none of them, so a hosted rule that fails
                     // while being set up is the failure, whatever it throws.
-                    let before = made_before(thrown_as.0, &hosted, rule);
+                    let before = created_before(thrown_as.0, &hosted, rule);
                     let earlier = match (again, settings) {
                         (None, Some(settings)) if is_parsed && !before.is_empty() => {
                             prepare(file);
@@ -1151,8 +1147,8 @@ impl Context<'_, '_> {
                     // Comments about the rules that only ESLint runs are applied by the native rules. A message from an
                     // eslint-plugin-svelte rule that ESLint runs in place of a native one is attributed to the native
                     // rule, so comments match it under that name.
-                    let is_of_rule = |it: &&LintMessage| it.rule_id.is_some();
-                    let all = it.messages.iter().chain(&it.suppressed).filter(is_of_rule);
+                    let has_rule_id = |it: &&LintMessage| it.rule_id.is_some();
+                    let all = it.messages.iter().chain(&it.suppressed).filter(has_rule_id);
                     let as_answered = |mut it: LintMessage| {
                         if let Some(RuleId::Js(rule)) = &it.rule_id
                             && let Some(entry) = native_for(thrown_as.0, rule)
@@ -1163,9 +1159,9 @@ impl Context<'_, '_> {
                     };
                     all.map(into_program).map(as_answered).collect()
                 });
-                if let Some(TypedOutcome::Reports(of_types)) = typed.as_deref() {
+                if let Some(TypedOutcome::Reports(typed_reports)) = typed.as_deref() {
                     let reported = reported.get_or_insert_with(Vec::new);
-                    reported.extend(of_types.iter().map(into_program));
+                    reported.extend(typed_reports.iter().map(into_program));
                 }
                 if let Some(in_host) = in_host {
                     let all = reported.get_or_insert_with(Vec::new);

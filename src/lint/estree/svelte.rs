@@ -7,7 +7,7 @@
 //! is the component node that has the code ([`VNode::parent_in_component`]). The parameters of `generics` are
 //! `TSTypeParameter`s built from the aliases the program declares for them (`Part::Generic`).
 //!
-//! Component nodes have ranges in the component ([`VNode::is_of_component`]), and program nodes in the program. The
+//! Component nodes have ranges in the component ([`VNode::is_in_component`]), and program nodes in the program. The
 //! serializer maps the latter through the [view](crate::ast::view::View).
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
@@ -79,7 +79,7 @@ impl<'a> VNode<'a> {
 
     /// The node `id` of the component whose program is `file`.
     #[inline]
-    pub(crate) fn of_svelte(file: &'a File<'a>, id: SvelteId) -> VNode<'a> {
+    pub(crate) fn from_svelte(file: &'a File<'a>, id: SvelteId) -> VNode<'a> {
         VNode::new(file, Part::Svelte(id.0))
     }
 
@@ -100,7 +100,7 @@ impl<'a> VNode<'a> {
     /// True if its range is in the component instead of the program: it's a component node, or a parameter of
     /// `generics`.
     #[inline]
-    pub(crate) fn is_of_component(self) -> bool {
+    pub(crate) fn is_in_component(self) -> bool {
         matches!(self.part, Part::Svelte(_) | Part::Generic)
     }
 
@@ -183,7 +183,7 @@ fn owner_of_code<'a>(file: &'a File<'a>, code: CodeId) -> Option<VNode<'a>> {
 
 /// The tree node for the root `root` of code of `kind`. `None` if it's not a node of its own, like the constraint of a
 /// `generics` parameter, which is in its `TSTypeParameter`.
-fn of_root(root: Root<'_>, kind: CodeKind) -> Option<VNode<'_>> {
+fn from_root(root: Root<'_>, kind: CodeKind) -> Option<VNode<'_>> {
     match (root, kind) {
         (Root::NameOf(Node::Stmt(alias)), CodeKind::TypeParameters) => {
             Some(VNode::new(alias, Part::Generic))
@@ -312,7 +312,7 @@ impl<'a> Children<'a> {
                 match file.svelte_code_root(code, self.root as usize).zip(kind) {
                     Some((root, kind)) => {
                         self.root += 1;
-                        if let Some(it) = of_root(root, kind) {
+                        if let Some(it) = from_root(root, kind) {
                             return Some(it);
                         }
                         continue;

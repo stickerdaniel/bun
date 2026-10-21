@@ -409,11 +409,11 @@ impl<'a> VNode<'a> {
 
     /// What ESLint calls a listener with where a native rule is called with `node`: a function for its `Expr` or
     /// `Stmt`, not the `ChainExpression` or `ExportNamedDeclaration` around it. `None` for a hole.
-    pub(crate) fn of_listened(node: Node<'a>) -> Option<VNode<'a>> {
+    pub(crate) fn from_listened(node: Node<'a>) -> Option<VNode<'a>> {
         match node {
             Node::Expr(e) => (!e.is_missing()).then(|| VNode::main_of_expr(e)),
             Node::Stmt(statement) => match statement.kind() {
-                StmtKind::Expr(e) if statement.is_wrapper() => VNode::of_listened(Node::Expr(e)),
+                StmtKind::Expr(e) if statement.is_wrapper() => VNode::from_listened(Node::Expr(e)),
                 _ => Some(VNode::main_of_stmt(statement)),
             },
             Node::Pat(pat) => VNode::from_pat(pat),

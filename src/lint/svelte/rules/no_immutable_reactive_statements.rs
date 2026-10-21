@@ -26,26 +26,26 @@ struct Mutability<'a> {
 
 impl<'a> Mutability<'a> {
     /// `isMutableVariableReference`
-    fn of_reference(&mut self, reference: SvelteReference<'a>) -> bool {
+    fn is_mutable_reference(&mut self, reference: SvelteReference<'a>) -> bool {
         if reference.name().bytes().starts_with(b"$") {
             return true;
         }
-        reference.variable().is_none_or(|it| self.of_variable(it))
+        reference.variable().is_none_or(|it| self.is_mutable_variable(it))
     }
 
     /// `isMutableVariable`
-    fn of_variable(&mut self, variable: SvelteVariable<'a>) -> bool {
+    fn is_mutable_variable(&mut self, variable: SvelteVariable<'a>) -> bool {
         if let Some(&(_, known)) = self.known.iter().find(|it| it.0 == variable) {
             return known;
         }
         // A global variable.
         let is_mutable = variable.definitions().len() == 0
-            || variable.definitions().any(|definition| self.of_definition(variable, definition));
+            || variable.definitions().any(|definition| self.is_mutable_definition(variable, definition));
         self.known.push((variable, is_mutable));
         is_mutable
     }
 
-    fn of_definition(&mut self, variable: SvelteVariable<'a>, definition: SvelteDefinition<'a>) -> bool {
+    fn is_mutable_definition(&mut self, variable: SvelteVariable<'a>, definition: SvelteDefinition<'a>) -> bool {
         match definition.kind() {
             DefinitionKind::Declared(DeclarationKind::ImportBinding) => false,
             // Reactive values.
@@ -158,7 +158,7 @@ impl Rule for NoImmutableReactiveStatements {
             let mut in_range = (in_top.get(from..).unwrap_or_default().iter())
                 .take_while(|it| it.span().start < range.end)
                 .filter(|it| range.contains(it.span()));
-            if in_range.any(|it| !it.is_write_only() && mutability.of_reference(*it)) {
+            if in_range.any(|it| !it.is_write_only() && mutability.is_mutable_reference(*it)) {
                 continue;
             }
             let mut through = top

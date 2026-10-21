@@ -707,7 +707,7 @@ pub(crate) struct Component<'c> {
     pub(crate) is_javascript: bool,
     pub(crate) projects: &'c ProjectsOf,
     /// Extra information about the program's file.
-    pub(crate) of_component: bun_lint::types::OfComponent<'c>,
+    pub(crate) component_program: bun_lint::types::ComponentProgram<'c>,
     /// Lints the file of the program, once the checker has it, preserving reports and failures.
     pub(crate) lint: &'c (dyn for<'f> Fn(&'f File<'f>) -> ComponentResult + Sync),
 }
@@ -802,13 +802,13 @@ fn check_components_in(
         };
         let component = components[at];
         let started = context.timing.now();
-        let linted = bun_lint::types::with_file_of_component(
+        let linted = bun_lint::types::with_component_file(
             checker,
             (file, component.path),
             component.language,
             Some(&read_library),
             Some(context.modules),
-            component.of_component,
+            component.component_program,
             |file| (component.lint)(file),
         );
         context.timing.add(&context.timing.rules, started);

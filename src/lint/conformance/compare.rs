@@ -343,7 +343,7 @@ type Judged = (Reported, u32, Vec<BString>);
 
 /// What's wrong with the reports for a component: [`problem_of`], where `output` is the code after all fix passes, then
 /// the messages with their severities, then the suppressed messages, compared as sets with the same fields each.
-pub(crate) fn problem_of_component(
+pub(crate) fn component_problem(
     entry: &'static RuleEntry,
     code: &[u8],
     linted: Linted,

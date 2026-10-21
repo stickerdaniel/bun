@@ -210,16 +210,16 @@ fn used_paths<'a>(
     // `analyzeStoreScope`: svelte-eslint-parser has each `$x` that isn't a Svelte global as a reference to `x`. The
     // program declares `$x` in glue.
     let store = [&b"$"[..], symbol.name().bytes()].concat();
-    let is_made_up = |it: &Symbol<'a>| {
+    let is_synthesized = |it: &Symbol<'a>| {
         (it.declarations().filter_map(|it| it.name_span()))
             .all(|it| view.is_some_and(|view| view.hides(it.start)))
     };
     // `getGlobalsForSvelte` with runes, where the rule runs.
     let is_global = SVELTE_GLOBALS.iter().chain(&RUNES).any(|it| it.as_bytes() == store);
     let is_store = !is_global && symbol.scope() == file.top_level_scope();
-    let of_store = is_store.then(|| file.top_level_scope().get_bytes(&store)).flatten();
-    if let Some(of_store) = of_store.filter(is_made_up) {
-        let more = of_store.references().filter_map(|it| it.expr());
+    let store_symbol = is_store.then(|| file.top_level_scope().get_bytes(&store)).flatten();
+    if let Some(store_symbol) = store_symbol.filter(is_synthesized) {
+        let more = store_symbol.references().filter_map(|it| it.expr());
         references.extend(more.filter(is_seen));
     }
     for reference in references {

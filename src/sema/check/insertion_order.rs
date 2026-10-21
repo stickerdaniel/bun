@@ -60,10 +60,10 @@ impl<'p, 's> Checker<'p, 's> {
                 }
                 Step::Exit(ty, parts) => {
                     let names = {
-                        let of_parts: Vec<&[Atom]> = (parts.iter())
+                        let part_names: Vec<&[Atom]> = (parts.iter())
                             .map(|part| done.get(part).map_or(&[][..], Vec::as_slice))
                             .collect();
-                        self.names_with_parts(ty, &of_parts)
+                        self.names_with_parts(ty, &part_names)
                     };
                     let mut seen: crate::util::FxHashSet<Atom> = Default::default();
                     let names = names.into_iter().filter(|it| seen.insert(*it)).collect();

@@ -227,7 +227,7 @@ struct Fields<'w, 'a, 's> {
     id: u32,
     span: Span,
     /// True if `span` is in the component's text.
-    is_of_component: bool,
+    is_in_component: bool,
     /// The length of [`Writer::open`] before this node.
     open_before: usize,
 }
@@ -263,7 +263,7 @@ impl<'a> Sink<'a> for Fields<'_, 'a, '_> {
 
     #[inline]
     fn str(&mut self, value: &'a [u8]) {
-        let word = self.writer.string(value, self.span, self.is_of_component);
+        let word = self.writer.string(value, self.span, self.is_in_component);
         self.put(word);
     }
 
@@ -316,7 +316,7 @@ impl<'a> Sink<'a> for Fields<'_, 'a, '_> {
     }
 
     fn other(&mut self, value: &Value<'a>) {
-        let word = self.writer.other(value, self.span, self.is_of_component);
+        let word = self.writer.other(value, self.span, self.is_in_component);
         self.put(word);
     }
 }
@@ -392,11 +392,11 @@ impl<'a> Writer<'a, '_> {
             }
         }
         self.tree.types.push(node_type as u8);
-        let is_of_component = node.is_of_component();
-        let (start, end) = match is_of_component {
+        let is_in_component = node.is_in_component();
+        let (start, end) = match is_in_component {
             true => (
-                self.offsets.of_text_to_utf16(span.start),
-                self.offsets.of_text_to_utf16(span.end),
+                self.offsets.text_to_utf16(span.start),
+                self.offsets.text_to_utf16(span.end),
             ),
             false => (
                 self.offsets.to_utf16(span.start),
@@ -417,7 +417,7 @@ impl<'a> Writer<'a, '_> {
                 writer: self,
                 id,
                 span,
-                is_of_component,
+                is_in_component,
                 open_before,
             },
         );
@@ -428,7 +428,7 @@ impl<'a> Writer<'a, '_> {
                 NodeType::Identifier | NodeType::ObjectPattern | NodeType::ArrayPattern
             )
         {
-            let removes_annotation = self.offsets.is_of_component()
+            let removes_annotation = self.offsets.is_in_component()
                 && node.parent_in_component().is_some_and(|parent| {
                     matches!(
                         parent.node_type(),
@@ -477,14 +477,14 @@ impl<'a> Writer<'a, '_> {
     }
 
     /// The word for a `RegExp`, a `bigint` or an object in a field of the node at `span`, which is in the component's
-    /// text if `is_of_component`.
-    fn other(&mut self, value: &Value<'a>, span: Span, is_of_component: bool) -> u32 {
+    /// text if `is_in_component`.
+    fn other(&mut self, value: &Value<'a>, span: Span, is_in_component: bool) -> u32 {
         match *value {
             Value::Regex { pattern, flags } => {
-                self.pair(Tag::RegExp, Some(pattern), flags, span, is_of_component)
+                self.pair(Tag::RegExp, Some(pattern), flags, span, is_in_component)
             }
             Value::BigInt(digits) => {
-                let digits = self.string(digits, span, is_of_component);
+                let digits = self.string(digits, span, is_in_component);
                 self.tree.lists.push(digits);
                 word(Tag::BigInt, self.tree.lists.len() - 1)
             }
@@ -493,14 +493,14 @@ impl<'a> Writer<'a, '_> {
                 Some(pattern),
                 flags,
                 span,
-                is_of_component,
+                is_in_component,
             ),
             Value::Object(Object::Template { cooked, raw }) => {
-                self.pair(Tag::Template, cooked, raw, span, is_of_component)
+                self.pair(Tag::Template, cooked, raw, span, is_in_component)
             }
             Value::Object(object @ Object::Modifiers(_)) => {
                 let words: Vec<u32> = (object.strings())
-                    .map(|it| self.string(it, span, is_of_component))
+                    .map(|it| self.string(it, span, is_in_component))
                     .collect();
                 let list = self.tree.lists.len();
                 self.tree.lists.push(words.len() as u32);
@@ -526,13 +526,13 @@ impl<'a> Writer<'a, '_> {
         first: Option<&[u8]>,
         second: &[u8],
         span: Span,
-        is_of_component: bool,
+        is_in_component: bool,
     ) -> u32 {
-        let second_word = self.string(second, span, is_of_component);
+        let second_word = self.string(second, span, is_in_component);
         let first_word = match first {
             None => NULL,
             Some(first) if first == second => second_word,
-            Some(first) => self.string(first, span, is_of_component),
+            Some(first) => self.string(first, span, is_in_component),
         };
         self.tree
             .lists
@@ -557,14 +557,14 @@ impl<'a> Writer<'a, '_> {
         }
         let start = offset_in(self.component)?;
         Some((
-            self.offsets.of_text_to_utf16(start),
-            self.offsets.of_text_to_utf16(start + len),
+            self.offsets.text_to_utf16(start),
+            self.offsets.text_to_utf16(start + len),
         ))
     }
 
-    /// The word for a string in a field of the node at `span`, which is in the component's text if `is_of_component`.
-    fn string(&mut self, value: &[u8], span: Span, is_of_component: bool) -> u32 {
-        let text = match is_of_component {
+    /// The word for a string in a field of the node at `span`, which is in the component's text if `is_in_component`.
+    fn string(&mut self, value: &[u8], span: Span, is_in_component: bool) -> u32 {
+        let text = match is_in_component {
             true => self.component,
             false => self.text,
         };
@@ -673,7 +673,7 @@ pub(super) fn walk<'a, 's>(
     offsets: &'s Units<'s>,
     selectors: &'s [Option<&'s Selector>],
 ) -> Writer<'a, 's> {
-    let component = file.svelte().filter(|_| offsets.is_of_component());
+    let component = file.svelte().filter(|_| offsets.is_in_component());
     let mut writer = Writer {
         text: file.text(),
         component: component.map_or(&[][..], |it| it.text()),

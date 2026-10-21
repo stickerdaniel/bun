@@ -86,8 +86,8 @@ fn write_values<'a>(values: impl Iterator<Item = (usize, Cow<'a, [u8]>)>, out: &
 
 /// Appends the tokens, then the comments, then the values that espree decodes.
 pub(super) fn write<'a>(file: &'a File<'a>, offsets: &Units, out: &mut Vec<u8>) {
-    if offsets.is_of_component() {
-        let tokens = write_of_component(file, offsets, out);
+    if offsets.is_in_component() {
+        let tokens = write_component(file, offsets, out);
         write_list(file.comments(), offsets, out);
         return write_decoded_component_values(file, &tokens, out);
     }
@@ -99,7 +99,7 @@ pub(super) fn write<'a>(file: &'a File<'a>, offsets: &Units, out: &mut Vec<u8>) 
 /// A component's tokens as svelte-eslint-parser creates them: the program tokens rules see, the markup text as
 /// `HTMLText` tokens for whitespace and non-whitespace runs, and the tokens of code the program only has a copy of,
 /// which rules don't see in it: `generics`, a `let:`'s pattern.
-fn write_of_component<'a>(
+fn write_component<'a>(
     file: &'a File<'a>,
     offsets: &Units,
     out: &mut Vec<u8>,
@@ -134,7 +134,7 @@ fn write_of_component<'a>(
         )
     };
     // A `let:`'s pattern isn't program code.
-    let is_of_let = |id| {
+    let is_let_pattern = |id| {
         let owner = component.code(id).and_then(|it| file.svelte_node(it.2));
         owner.is_some_and(|it| it.tag() == SvelteTag::Directive && it.kind() == SvelteKind::Let)
     };
@@ -143,7 +143,7 @@ fn write_of_component<'a>(
             let [written, copies] = view.pieces_in_program(span);
             let is_copied =
                 !copies.is_empty() && !written.iter().any(|it| file.tokens_in(*it).any(is_code));
-            !span.is_empty() && (is_copied || is_of_let(id))
+            !span.is_empty() && (is_copied || is_let_pattern(id))
         })
         .map(|(_, span, _)| span)
         .collect();
@@ -230,8 +230,8 @@ fn write_of_component<'a>(
     crate::utils::sort::sort_by_key(&mut all, |it| it.0);
     let in_units = (all.iter()).map(|it| {
         (
-            offsets.of_text_to_utf16(it.0),
-            offsets.of_text_to_utf16(it.1),
+            offsets.text_to_utf16(it.0),
+            offsets.text_to_utf16(it.1),
             it.2,
         )
     });

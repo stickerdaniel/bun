@@ -89,7 +89,7 @@ fn utf16_offset(file: &File, offset: u32) -> f64 {
 fn span_of(node: VNode<'_>) -> Span {
     let span = node.span();
     match node.file().view() {
-        Some(view) if !node.is_of_component() => {
+        Some(view) if !node.is_in_component() => {
             let start = view.in_file(span.start);
             let end = if span.is_empty() {
                 start
