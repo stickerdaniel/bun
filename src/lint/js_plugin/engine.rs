@@ -23,13 +23,13 @@ pub trait Work: Sync {
     /// left.
     fn heavy(&self) -> bool;
 
-    /// Whether a typed file hasn't been taken yet: one for which ESLint's parser makes a program of TypeScript, and which is
-    /// no [`HEAVY`] file. Each realm that lints them keeps its own programs, so only a few do: [`Lanes`].
+    /// True if a typed file hasn't been taken yet: one for which ESLint's parser creates a TypeScript program, and
+    /// which isn't a [`HEAVY`] file. Each realm that lints them keeps its own programs, so only a few do: [`Lanes`].
     fn has_typed(&self) -> bool {
         false
     }
 
-    /// Lints one of the typed files. Only the threads of the [lanes](Lanes) call it. Returns `false` once none is left.
+    /// Lints one of the typed files. Only the [lanes](Lanes)' threads call it. Returns `false` once none is left.
     fn typed(&self) -> bool {
         false
     }
@@ -52,8 +52,8 @@ pub trait Work: Sync {
 /// How many realms lint the typed files: see [`Engine::expect`].
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Lanes {
-    /// How many may, the first realm among them. At least 1: where not even one fits into the memory for realms, the first
-    /// realm lints them all the same.
+    /// How many may, the first realm among them. At least 1: if not even one fits into the realm memory budget, the
+    /// first realm lints them anyway.
     pub admitted: usize,
 }
 

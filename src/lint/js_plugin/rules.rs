@@ -54,8 +54,8 @@ pub struct Plugin {
     /// `{ module, export }`: the file it's in, with the path as Node.js writes it, and where it is in that file's
     /// exports. `None` for a plugin that was found in a config.
     pub location: Option<Json>,
-    /// The file of the module that it is found in, as Node.js writes the path, where there is one: also for one that a
-    /// configuration has imported.
+    /// The file of the module it's found in, with the path as Node.js writes it, if there is one, including for a
+    /// module a config has imported.
     pub module: Option<Box<[u8]>>,
     /// `meta.name@meta.version`, as ESLint prints a plugin.
     pub id: Option<Box<[u8]>>,
@@ -179,7 +179,7 @@ impl FileSettings {
             };
             (name.to_vec(), string(setting))
         };
-        // oxlint only puts the entries of `globals` itself there.
+        // oxlint only adds the `globals` entries themselves there.
         let globals = match language.is_oxlint {
             true => language.own_globals.iter().map(global).collect(),
             false => language.globals_in_order().map(global).collect(),

@@ -106,8 +106,8 @@ const OXLINT: &[u8] = b"\
     VariableDeclaration:kind,declarations,declare;YieldExpression:delegate,argument;\
 ";
 
-/// The nodes of svelte-eslint-parser 1.9 that are of the component, with all their properties, whatever the parser of the scripts:
-/// the same in every layout, and with no other order.
+/// svelte-eslint-parser 1.9's component nodes, with all their properties, regardless of the scripts' parser: the same
+/// in every layout, in this order only.
 const SVELTE: &[u8] = b"\
     SvelteScriptElement:type,name,startTag,body,endTag,parent,range,loc;\
     SvelteStyleElement:type,name,startTag,children,endTag,parent,range,loc;\
@@ -268,7 +268,7 @@ const NAME_AND_ARGUMENTS: u32 = 4;
 /// name. typescript-eslint appends its own, sorted by name case-insensitively. Both still have two types that no parser
 /// produces anymore.
 ///
-/// `with_svelte`: those of svelte-eslint-parser, which adds its types after those of ESLint, in the order in which it has them.
+/// With `with_svelte`, svelte-eslint-parser's types are included, which it adds after ESLint's, in its own order.
 fn visitor_key_order(layout: Layout, with_svelte: bool) -> Vec<(&'static [u8], u32)> {
     let all = (NodeType::ALL.iter().enumerate()).map(|(i, it)| (it.name().as_bytes(), i as u32));
     let (svelte, all): (Vec<_>, Vec<_>) =

@@ -3,8 +3,8 @@
 //! The nodes are numbered in ESLint's traversal order: a node before its children, the fields in visitor key order. The
 //! `Program` is 0. Each node has its type, its range, its parent, and one word for each field that the table in
 //! [`crate::estree`] lists for the type in the file's dialect, in table order. So the position of a node's words
-//! follows from the types of the nodes before it. After the tree there can be nodes that are in no field
-//! ([`Writer::write_detached`]); the last word of the header says how many.
+//! follows from the types of the nodes before it. Nodes that aren't in any field can follow the tree
+//! ([`Writer::write_detached`]), and the header's last word says how many.
 //!
 //! A word is a [`Tag`] in its low 4 bits and a number above them. Most strings are slices of the file's text and are
 //! sent as offsets.
@@ -48,7 +48,7 @@ enum Tag {
     Template = 10,
     /// The offset in `lists` of one word: a `bigint`'s digits.
     BigInt = 11,
-    /// Where in `lists` a list of strings is: its length, then a word for each.
+    /// The position of a list of strings in `lists`: its length, then a word for each.
     Strings = 12,
 }
 
@@ -149,9 +149,9 @@ pub(super) struct Numbered<'a> {
     pub(super) parents: Vec<u32>,
     /// See [`Tree::twice`].
     pub(super) twice: Vec<u32>,
-    /// How many of `nodes` are in the tree: see [`Writer::write_detached`].
+    /// The number of `nodes` in the tree: see [`Writer::write_detached`].
     pub(super) reachable: usize,
-    /// The node that each node after the tree is a copy of.
+    /// The node each node after the tree is a copy of.
     pub(super) copied: Vec<u32>,
 }
 
@@ -199,8 +199,7 @@ struct Pending<'a> {
 
 pub(super) struct Writer<'a, 's> {
     text: &'a [u8],
-    /// The text of the component that the file is the program of, where the tree is that of svelte-eslint-parser. Empty
-    /// otherwise.
+    /// The text of the component whose program the file is, if the tree is svelte-eslint-parser's. Empty otherwise.
     component: &'a [u8],
     dialect: Dialect,
     shortens_nodes: bool,
@@ -214,11 +213,11 @@ pub(super) struct Writer<'a, 's> {
     extra_units: u32,
     /// A stack: the last entry is written next.
     open: Vec<Pending<'a>>,
-    /// How many of the nodes are in the tree: those after are in no field of another ([`Writer::write_detached`]).
+    /// The number of nodes in the tree. The ones after it are in no other node's field ([`Writer::write_detached`]).
     reachable: usize,
-    /// The node that each node after the tree is a copy of.
+    /// The node each node after the tree is a copy of.
     copied: Vec<u32>,
-    /// While those are written: the nodes of the tree, by their numbers.
+    /// While those are written: the tree's nodes, keyed to their numbers.
     known: Option<FxHashMap<VNode<'a>, u32>>,
 }
 
@@ -227,7 +226,7 @@ struct Fields<'w, 'a, 's> {
     writer: &'w mut Writer<'a, 's>,
     id: u32,
     span: Span,
-    /// `span` is in the text of the component.
+    /// True if `span` is in the component's text.
     is_of_component: bool,
     /// The length of [`Writer::open`] before this node.
     open_before: usize,
@@ -323,7 +322,7 @@ impl<'a> Sink<'a> for Fields<'_, 'a, '_> {
 }
 
 impl<'a> Numbered<'a> {
-    /// The tree, without what is in no field.
+    /// The tree, without the nodes that are in no field.
     pub(super) fn view(&self) -> code_path::estree::Tree<'_, 'a> {
         let reachable = self.reachable;
         code_path::estree::Tree {
@@ -336,7 +335,7 @@ impl<'a> Numbered<'a> {
 }
 
 impl<'a> Writer<'a, '_> {
-    /// The tree, without what is in no field.
+    /// The tree, without the nodes that are in no field.
     pub(super) fn view(&self) -> code_path::estree::Tree<'_, 'a> {
         let reachable = self.reachable;
         code_path::estree::Tree {
@@ -363,8 +362,8 @@ impl<'a> Writer<'a, '_> {
         }
     }
 
-    /// Writes a copy of each of the nodes `copied` after the tree, in no field of another node and with the `Program` as its
-    /// parent, as svelte-eslint-parser has `{ ...node }`: what is in their fields are the nodes of the tree.
+    /// Writes a copy of each node in `copied` after the tree, in no other node's field and with the `Program` as its
+    /// parent, like svelte-eslint-parser's `{ ...node }`: their fields hold the tree's nodes.
     fn write_detached(&mut self, copied: Vec<u32>) {
         self.reachable = self.nodes.len();
         if !copied.is_empty() {
@@ -477,8 +476,8 @@ impl<'a> Writer<'a, '_> {
         }
     }
 
-    /// The word for a `RegExp`, a `bigint` or an object in a field of the node at `span`, which is in the text of the component
-    /// if `is_of_component`.
+    /// The word for a `RegExp`, a `bigint` or an object in a field of the node at `span`, which is in the component's
+    /// text if `is_of_component`.
     fn other(&mut self, value: &Value<'a>, span: Span, is_of_component: bool) -> u32 {
         match *value {
             Value::Regex { pattern, flags } => {
@@ -541,7 +540,7 @@ impl<'a> Writer<'a, '_> {
         word(tag, self.tree.lists.len() - 2)
     }
 
-    /// Where the bytes `value` are, if they are in the text of the file or of the component: in UTF-16 code units.
+    /// The position of the bytes `value`, if they're in the file's or the component's text, in UTF-16 code units.
     fn place_of(&self, value: &[u8]) -> Option<(u32, u32)> {
         let value = value.as_ptr_range();
         let offset_in = |text: &[u8]| {
@@ -563,7 +562,7 @@ impl<'a> Writer<'a, '_> {
         ))
     }
 
-    /// The word for a string in a field of the node at `span`, which is in the text of the component if `is_of_component`.
+    /// The word for a string in a field of the node at `span`, which is in the component's text if `is_of_component`.
     fn string(&mut self, value: &[u8], span: Span, is_of_component: bool) -> u32 {
         let text = match is_of_component {
             true => self.component,

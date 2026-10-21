@@ -1,9 +1,8 @@
-//! Where things are for the program, which counts in UTF-16 code units of the text that it is given, without the byte order
-//! mark.
+//! Positions for the program, which counts in UTF-16 code units of the text it's given, without the byte order mark.
 //!
-//! That text is the file's, or for a component of Svelte the component's: rules see the ESTree of svelte-eslint-parser, with the
-//! places of the component ([`crate::estree`]'s `svelte.rs`). The nodes, tokens and references that the program of the component
-//! has are where its [view](View) puts them in the component.
+//! That text is the file's, or for a Svelte component, the component's: rules see svelte-eslint-parser's ESTree with
+//! component positions ([`crate::estree`]'s `svelte.rs`). The component program's nodes, tokens and references are
+//! placed in the component by its [view](View).
 
 use crate::ast::File;
 use crate::ast::view::View;
@@ -15,7 +14,7 @@ pub(super) struct Units<'v> {
 }
 
 impl<'v> Units<'v> {
-    /// For `file`, whose text the program is given, or the text of the component that it is the program of.
+    /// For `file`, whose text the program gets, or the text of the component whose program it is.
     pub(super) fn of<'a: 'v>(file: &'a File<'a>) -> Units<'v> {
         match (file.svelte(), file.view()) {
             (Some(component), Some(view)) => Units {
@@ -29,13 +28,13 @@ impl<'v> Units<'v> {
         }
     }
 
-    /// The text is that of a component.
+    /// True if the text is a component's.
     #[inline]
     pub(super) fn is_of_component(&self) -> bool {
         self.view.is_some()
     }
 
-    /// Where the byte at `offset` of the file is: where a node, a token or a comment starts.
+    /// The position of the file byte at `offset`, where a node, a token or a comment starts.
     #[inline]
     pub(super) fn to_utf16(&self, offset: u32) -> u32 {
         match self.view {
@@ -44,24 +43,24 @@ impl<'v> Units<'v> {
         }
     }
 
-    /// Where something that starts at `start` of the file ends, at `end`.
+    /// The end position of something that starts at `start` in the file and ends at `end`.
     #[inline]
     pub(super) fn end_to_utf16(&self, start: u32, end: u32) -> u32 {
         match self.view {
             None => self.table.to_utf16(end),
             Some(_) if end <= start => self.to_utf16(start),
-            // The last byte that is in it, which is where it is written: what follows can be glue.
+            // The last byte inside it, at its source position, because what follows can be glue.
             Some(view) => self.table.to_utf16(view.in_file(end - 1) + 1),
         }
     }
 
-    /// Where the byte at `offset` of the text that the program is given is.
+    /// The position of the byte at `offset` in the text the program gets.
     #[inline]
     pub(super) fn of_text_to_utf16(&self, offset: u32) -> u32 {
         self.table.to_utf16(offset)
     }
 
-    /// The offset in bytes in the text that the program is given.
+    /// The byte offset in the text the program gets.
     #[inline]
     pub(super) fn to_bytes(&self, units: u32) -> u32 {
         self.table.to_bytes(units)
