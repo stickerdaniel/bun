@@ -5,9 +5,9 @@ use super::host::Host;
 use super::wire::{self, result};
 use crate::svelte_compiler::{Compiled, SvelteCompiler};
 
-/// What the program is called with, after those of `prettier.rs`.
+/// Call kinds, numbered after those in `prettier.rs`.
 mod call {
-    /// The length of the JSON, the JSON, the text.
+    /// The JSON's length, the JSON, the text.
     pub(super) const COMPILE: u32 = 31;
 }
 
@@ -18,7 +18,7 @@ impl SvelteCompiler for Host<'_> {
         message.extend_from_slice(request);
         message.extend_from_slice(text);
         let mut returned = Err(PLUGIN_PROTOCOL_ERROR.to_vec());
-        // A component is small, and its realm has no program of TypeScript to keep.
+        // A component is small, and its realm has no TypeScript program to keep.
         let called = self.engine.with_vm(0, &mut |vm| {
             let mut serve = |asked: u32, details: &[u8], out: &mut Vec<u8>| {
                 self.serve_common(asked, details, out);

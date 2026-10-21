@@ -82,7 +82,7 @@ const eslintScopeLayout = once(() => {
 
   class Definition {}
   class ParameterDefinition extends Definition {}
-  // By the `DeclarationKind`, then svelte-eslint-parser's `ComputedVariable`, which is a plain object.
+  // Indexed by `DeclarationKind`, then svelte-eslint-parser's `ComputedVariable`, which is a plain object.
   const definitionClasses = new Array(11).fill(Definition);
   definitionClasses[1] = ParameterDefinition;
   definitionClasses.push(Object);

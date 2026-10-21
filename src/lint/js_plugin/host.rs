@@ -206,7 +206,7 @@ struct RunOptions<'h> {
     enabled: &'h [&'h Configured],
     wants_fixes: bool,
     physical_path_len: Option<usize>,
-    /// The rules are made, and nothing else happens: no listener is called.
+    /// True if the rules are only created, and no listener is called.
     only_creates: bool,
 }
 
@@ -484,7 +484,7 @@ impl<'e> Host<'e> {
         }
         let numbering = (state.plugins.len() as u32, state.rules);
         let mut plugin = plugin_from_description(described, numbering, needs_config_file);
-        // `[{ module, export }, null, prefix]` of a plugin that a configuration has imported.
+        // `[{ module, export }, null, prefix]` for a plugin a config has imported.
         let located = crate::json::parse(&location).and_then(|it| {
             let module = it.as_array()?.first()?.get(b"module")?.as_str()?;
             Some(Box::from(module))
@@ -664,8 +664,8 @@ impl<'e> Host<'e> {
         self.run(file, &run_options, parse_again)
     }
 
-    /// Makes the rules `enabled` for `file`, in their order, as ESLint does before it lints a file, and calls none of their
-    /// listeners. What the first that throws throws is the failure.
+    /// Creates the rules `enabled` for `file`, in order, as ESLint does before it lints a file, and calls none of their
+    /// listeners. The first rule's throw is the failure.
     pub fn create_on_block<'a>(
         &self,
         file: &'a File<'a>,

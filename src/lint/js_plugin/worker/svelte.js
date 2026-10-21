@@ -24,22 +24,22 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-// ------------- the Svelte compiler of the project -------------
+// ------------- the project's Svelte compiler -------------
 //
-// `svelte/no-unused-svelte-ignore` asks what `svelte/compiler` warns about a component, as eslint-plugin-svelte 3's
-// `getSvelteCompileWarnings` has it: with its `svelte-ignore` comments blanked, its style sheets in another language and its
-// scripts transformed by what the project has installed, and what is warned about mapped back. The other side has read the
-// component and says where everything is, in UTF-16 code units of the text without a byte order mark. It decides which comment
-// a warning is about.
+// `svelte/no-unused-svelte-ignore` asks for the warnings `svelte/compiler` emits for a component, as
+// eslint-plugin-svelte 3's `getSvelteCompileWarnings` computes them: with its `svelte-ignore` comments blanked, its
+// style sheets in other languages and its scripts transformed by what the project has installed, and the warnings
+// mapped back. The other side has read the component and passes all positions in UTF-16 code units of the text without
+// a byte order mark. It decides which comment a warning belongs to.
 
 const COMPILE_SVELTE = 31;
 
-// `kind` of what is answered.
+// The answer's `kind`.
 const COMPILE_WARNED = "warn";
 const COMPILE_FAILED = "error";
 
-// `loadModule` of eslint-plugin-svelte, from the working directory and from the plugin: not from the file, which may be anywhere.
-// `null`: neither has it.
+// eslint-plugin-svelte's `loadModule`, from the working directory and from the plugin, not from the file, which may be
+// anywhere. `null` if neither has it.
 function loadForSvelte(name, plugin) {
   for (const from of [nodePath.join(cwd, "__placeholder__.js"), plugin]) {
     if (!from) continue;
@@ -50,7 +50,7 @@ function loadForSvelte(name, plugin) {
   return null;
 }
 
-// What the plugin imports itself, from where it is.
+// What the plugin itself imports, resolved from its location.
 function importedBySvelte(name, plugin) {
   try {
     return createRequire(plugin)(name);
@@ -59,7 +59,7 @@ function importedBySvelte(name, plugin) {
   }
 }
 
-// `LinesAndColumns` of eslint-plugin-svelte.
+// eslint-plugin-svelte's `LinesAndColumns`.
 function linesAndColumns(code) {
   const starts = [0];
   for (let index = 0; index < code.length; index++) {
@@ -88,7 +88,7 @@ function linesAndColumns(code) {
   };
 }
 
-// `decode` of @jridgewell/sourcemap-codec (see the head of this file): the segments of each line of `mappings`.
+// @jridgewell/sourcemap-codec's `decode` (see the top of this file): the segments of each line of `mappings`.
 function decodeMappings(mappings) {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   const lines = [];
@@ -98,7 +98,7 @@ function decodeMappings(mappings) {
   const vlq = () => {
     let [value, shift, more] = [0, 0, true];
     while (more) {
-      // As in `decodeInteger`, what is no digit is 0, and so is what is past the end.
+      // As in `decodeInteger`, a non-digit is 0, and so is anything past the end.
       const digit = at < mappings.length ? Math.max(chars.indexOf(mappings[at++]), 0) : 0;
       more = (digit & 32) !== 0;
       value |= (digit & 31) << shift;
@@ -141,8 +141,9 @@ function decodeMappings(mappings) {
   return lines;
 }
 
-// The configuration files of TypeScript that were read, by their paths and the extra extensions: `{ options, projectReferences,
-// fileNames, names }`, `names` the root files as `canonicalName` has them, or `null` for one that `typescript` cannot read.
+// The TypeScript config files that were read, keyed by path and extra extensions: `{ options, projectReferences,
+// fileNames, names }`, where `names` are the root files as `canonicalName` has them, or `null` for one `typescript`
+// can't read.
 const readForSvelte = new Map();
 
 function canonicalName(ts, name) {
@@ -150,14 +151,14 @@ function canonicalName(ts, name) {
   return ts.sys.useCaseSensitiveFileNames ? path : path.toLowerCase();
 }
 
-// Whether `filename` is among the root files of `config`, also by another path to the same file: typescript-estree's
+// True if `filename` is among `config`'s root files, also by another path to the same file: typescript-estree's
 // `fileListIncludes` and `getPathToSameFile`.
 function hasForSvelte(ts, config, filename) {
   if (config.names.has(canonicalName(ts, filename))) return true;
   const realPath = it => ts.sys.realpath?.(it) ?? it;
   const real = realPath(filename);
   if (config.names.has(canonicalName(ts, real))) return true;
-  // The directories of root files that are reached through a link, by their real paths.
+  // The root file directories reached through a link, keyed by their real paths.
   config.linked ??= new Map(
     [...new Set(config.fileNames.map(it => nodePath.dirname(it)))]
       .map(it => [it, realPath(it)])
@@ -193,15 +194,15 @@ function readConfigForSvelte(ts, path, extensions) {
   return read;
 }
 
-// `parserOptions.project` as typescript-estree's `getProjectConfigFiles` and `resolveProjectList` have it: the configuration
-// files, in the order in which a program of each is asked whether the file is among its roots.
+// `parserOptions.project` as typescript-estree's `getProjectConfigFiles` and `resolveProjectList` resolve it: the
+// config files, in the order in which each one's program is asked whether the file is among its roots.
 function projectsForSvelte(ts, project, filename, root, ignored) {
   if (project === true) {
     let directory = nodePath.dirname(filename);
     do {
       const path = nodePath.join(directory, "tsconfig.json");
       if (ts.sys.fileExists(path)) return [path];
-      // A root of Windows, such as `C:\`, is longer than one character and its own parent.
+      // A Windows root, such as `C:\`, is longer than one character and is its own parent.
       const parent = nodePath.dirname(directory);
       if (parent === directory) break;
       directory = parent;
@@ -224,8 +225,9 @@ function projectsForSvelte(ts, project, filename, root, ignored) {
   return [...new Map(paths.map(it => [canonicalName(ts, it), it])).values()];
 }
 
-// `forEachConfigFileLocation` of TypeScript's project service: from the directory of `from`, the first `tsconfig.json` or
-// `jsconfig.json`, up to `root` if `from` is in it. Of the directory of a configuration file only what it is not is looked for.
+// TypeScript's project service's `forEachConfigFileLocation`: from `from`'s directory, the first `tsconfig.json` or
+// `jsconfig.json`, up to `root` if `from` is inside it. If `from` is a config file, its own directory is only searched
+// for the names after its own: `jsconfig.json` after `tsconfig.json`.
 function configAboveForSvelte(ts, from, root, isConfig) {
   let directory = nodePath.dirname(from);
   const isInRoot = () =>
@@ -250,10 +252,10 @@ function configAboveForSvelte(ts, from, root, isConfig) {
   return null;
 }
 
-// `program.getCompilerOptions()` of the program that typescript-eslint makes for the component, `how.program` its parser
-// options: with `project` the first of its projects that has the file among its roots, with `projectService` the one that
-// TypeScript's project service finds for it, by the closest configuration file, its references and those above it, else the
-// options of `defaultProject`. `undefined`: there is no program.
+// `program.getCompilerOptions()` of the program typescript-eslint creates for the component, where `how.program` holds
+// its parser options: with `project`, the first of its projects that has the file among its roots, with
+// `projectService`, the one TypeScript's project service finds for it by the nearest config file, its references and
+// the ones above it, otherwise `defaultProject`'s options. `undefined` if there's no program.
 function compilerOptionsForSvelte(ts, how) {
   const options = how.program;
   if (!options) return undefined;
@@ -277,7 +279,7 @@ function compilerOptionsForSvelte(ts, how) {
     const config = read(path);
     return has(config) ? config : null;
   };
-  // `tryFindDefaultConfiguredProject`: the references level by level, then what is above.
+  // `tryFindDefaultConfiguredProject`: the references level by level, then the configs above.
   const find = path => {
     const config = read(path);
     if (!config) return null;
@@ -309,12 +311,12 @@ function compilerOptionsForSvelte(ts, how) {
   return read(nodePath.resolve(root, defaultProject ?? "tsconfig.json"))?.options;
 }
 
-// The transforms of `transform/` of eslint-plugin-svelte, each of the text from `input[0]` to `input[1]`: `{ inputRange, output,
-// mappings }`, or `null`.
+// eslint-plugin-svelte's `transform/` transforms, each of the text from `input[0]` to `input[1]`: `{ inputRange,
+// output, mappings }`, or `null`.
 function transformForSvelte(kind, input, text, how) {
   const code = text.slice(...input);
   const { filename, plugin } = how;
-  // Configuration files are looked for from the working directory, as the plugin has them.
+  // Config files are looked up from the working directory, as the plugin does.
   try {
     switch (kind) {
       case "typescript": {
@@ -415,15 +417,15 @@ function compileForSvelte(compiler, code, how) {
   }
 }
 
-// `getSvelteCompileWarningsWithoutCache` up to `processIgnore`, which the other side does. The message: the length of what
-// follows as JSON, that, the text. The JSON: `plugin`, the module of eslint-plugin-svelte that the configuration has loaded,
-// `filename`, `strip`: the ranges of the comments to blank, `styles`: `{ lang, input, children }` of each style sheet in another
-// language than CSS, `scripts`: the content of each script, `scriptKind`: `typescript` where TypeScript is used, `babel` where
-// `@babel/eslint-parser` is, or `null`, `async`:
-// `compilerOptions.experimental.async`, `customElement`, `postcss`: `settings.svelte.compileOptions.postcss`, `program`: the
-// parser options from which typescript-eslint makes a program for the component, or `null` where it makes none. Answers `{ kind,
-// version, stripped, warnings }`: `stripped` the numbers of the style sheets that were blanked, each warning with its `code` and
-// where it starts and ends, as a `line` and a `column` of the text or an `index`.
+// `getSvelteCompileWarningsWithoutCache` up to `processIgnore`, which the other side does. The message: the length of
+// the JSON that follows, the JSON, the text. The JSON: `plugin`, the eslint-plugin-svelte module the config has loaded,
+// `filename`, `strip`, the ranges of the comments to blank, `styles`, `{ lang, input, children }` for each style sheet
+// in a language other than CSS, `scripts`, the content of each script, `scriptKind`, `typescript` if TypeScript is
+// used, `babel` if `@babel/eslint-parser` is, or `null`, `async`, `compilerOptions.experimental.async`,
+// `customElement`, `postcss`, `settings.svelte.compileOptions.postcss`, and `program`, the parser options from which
+// typescript-eslint creates a program for the component, or `null` if it creates none. Answers `{ kind, version,
+// stripped, warnings }`: `stripped` holds the indices of the blanked style sheets, and each warning has its `code` and
+// its start and end, as a `line` and `column` of the text or an `index`.
 function compileSvelte() {
   const headLength = messageWords(1)[0];
   const how = JSON.parse(messageText(4, 4 + headLength));
@@ -450,7 +452,7 @@ function compileSvelte() {
     }
     text = code + text.slice(start);
   }
-  // TypeScript where it is used and installed, else Babel.
+  // TypeScript if it's used and installed, otherwise Babel.
   let scriptKind = how.scriptKind;
   if (scriptKind === "typescript" && !loadForSvelte("typescript", how.plugin)) scriptKind = "babel";
   if (scriptKind) {
@@ -527,7 +529,7 @@ function compileSvelte() {
     for (const it of maps) if (it.range[0] <= index && index < it.range[1]) return it.remap(index);
     return null;
   };
-  // `remapLocs`. What maps to nothing, or to `0`, is not anywhere.
+  // `remapLocs`. Anything that maps to nothing, or to `0`, has no position.
   const remapped = (point, isEnd) => {
     if (!point) return null;
     const index = remapIndex(locs.getIndexFromLoc(point) - (isEnd ? 1 : 0));
@@ -539,7 +541,7 @@ function compileSvelte() {
   );
 }
 
-// What `handle` does with the kinds of calls from `COMPILE_SVELTE` on. What throws outside of `compile` is the rule's error.
+// What `handle` does with the call kinds from `COMPILE_SVELTE` on. A throw outside of `compile` is the rule's error.
 function handleForSvelte() {
   try {
     return compileSvelte();

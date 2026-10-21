@@ -22,7 +22,7 @@ fn write_list(tokens: Tokens, offsets: &Units, out: &mut Vec<u8>) {
     write_in_units(tokens.count(), in_units, out);
 }
 
-/// Appends the list of `count` tokens: where each starts and ends, in UTF-16 code units, and its kind.
+/// Appends the list of `count` tokens: each one's start and end in UTF-16 code units, and its kind.
 fn write_in_units(
     count: usize,
     tokens: impl Iterator<Item = (u32, u32, TokenKind)> + Clone,
@@ -96,9 +96,9 @@ pub(super) fn write<'a>(file: &'a File<'a>, offsets: &Units, out: &mut Vec<u8>) 
     write_decoded_values(file, out);
 }
 
-/// The tokens of a component, as svelte-eslint-parser makes them: those of the program that rules see, with the text of the
-/// markup as `HTMLText` tokens of runs of white space and of what is none, and the tokens of the code that the program only has
-/// a copy of, which rules don't see in it: `generics`, the pattern of `let:`.
+/// A component's tokens as svelte-eslint-parser creates them: the program tokens rules see, the markup text as
+/// `HTMLText` tokens for whitespace and non-whitespace runs, and the tokens of code the program only has a copy of,
+/// which rules don't see in it: `generics`, a `let:`'s pattern.
 fn write_of_component<'a>(
     file: &'a File<'a>,
     offsets: &Units,
@@ -114,16 +114,16 @@ fn write_of_component<'a>(
         let index = texts.partition_point(|it| it.end <= at);
         texts.get(index).is_some_and(|it| it.start <= at)
     };
-    // The names after the first of a component's name, `<a.b.c>`, which svelte-eslint-parser has as names of the markup.
+    // The names after the first in a component's name, `<a.b.c>`, which svelte-eslint-parser has as markup names.
     let mut names: Vec<u32> = (file.svelte_nodes_of(SvelteTag::MemberExpressionName))
         .filter_map(|it| Some(it.child(Role::Property)?.span().start))
         .collect();
     names.sort_unstable();
-    // Where the names of directives start: `on:click|once`, `style:color`. The nodes are in the order of the text.
+    // The starts of directive names: `on:click|once`, `style:color`. The nodes are in text order.
     let directives: Vec<u32> = (file.svelte_nodes_of(SvelteTag::DirectiveKey))
         .map(|it| it.span().start)
         .collect();
-    // Code that the program has a copy of, and where it is written only markup in a comment.
+    // Code the program has a copy of, and only markup in a comment at its source position.
     let is_code = |token: crate::tokens::Token<'_>| {
         !matches!(
             token.kind(),
@@ -133,7 +133,7 @@ fn write_of_component<'a>(
                 | TokenKind::MustacheKeyword
         )
     };
-    // The pattern of `let:` is no code of the program.
+    // A `let:`'s pattern isn't program code.
     let is_of_let = |id| {
         let owner = component.code(id).and_then(|it| file.svelte_node(it.2));
         owner.is_some_and(|it| it.tag() == SvelteTag::Directive && it.kind() == SvelteKind::Let)
@@ -148,7 +148,7 @@ fn write_of_component<'a>(
         .map(|(_, span, _)| span)
         .collect();
     copied.sort_unstable_by_key(|it| it.start);
-    // One piece of code can be in another.
+    // One piece of code can contain another.
     copied.dedup_by(|next, it| {
         let is_in = next.start < it.end;
         if is_in {
@@ -161,11 +161,11 @@ fn write_of_component<'a>(
         copied.get(index).filter(|it| it.start <= at).copied()
     };
 
-    // Where they are in the component.
+    // Their spans in the component.
     let mut all: Vec<(u32, u32, TokenKind)> =
         Vec::with_capacity(file.tokens().count() + texts.len());
     let mut push = |start: u32, end: u32, kind: TokenKind| {
-        // What overlaps copied code is in its tokens, and what is around that is tokens of its own.
+        // The parts that overlap copied code are in its tokens, and the text around them gets tokens of its own.
         let mut at = start;
         while at < end {
             if let Some(code) = copied_at(at) {
@@ -277,14 +277,14 @@ fn write_decoded_component_values<'a>(
     write_values(values, out);
 }
 
-/// The tokens of the name of a directive, `on:click|once`, as svelte-eslint-parser has them: the names and the punctuators between
-/// them. One part for any other name. Each is where it starts and ends in `name`.
+/// The tokens of a directive's name, `on:click|once`, as svelte-eslint-parser has them: the names and the punctuators
+/// between them. One part for any other name. Each with its start and end in `name`.
 fn directive_parts(name: &[u8], is_directive: bool) -> SmallVec<[(u32, u32, TokenKind); 3]> {
     let mut parts = SmallVec::new();
     let directive = is_directive
         .then(|| strings::index_of_char_usize(name, b':'))
         .flatten();
-    // The modifiers after a name that is code: `|global` of `transition:slide|global`.
+    // The modifiers after a name that's code: the `|global` of `transition:slide|global`.
     let mut at = match directive {
         Some(colon) => {
             parts.push((0, colon as u32, TokenKind::HtmlIdentifier));
@@ -313,8 +313,8 @@ fn directive_parts(name: &[u8], is_directive: bool) -> SmallVec<[(u32, u32, Toke
     parts
 }
 
-/// The tokens at `span` of `text`, one after the other: what a token of the program has around the copied code in it. Where they
-/// are in `text`.
+/// The consecutive tokens at `span` in `text`, with their positions in `text`: the parts of a program token around the
+/// copied code inside it.
 fn code_tokens(text: &[u8], span: Span) -> Vec<(u32, u32, TokenKind)> {
     let mut tokens = Vec::new();
     let inner = text.get(..span.end as usize).unwrap_or_default();

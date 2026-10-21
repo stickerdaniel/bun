@@ -27,8 +27,8 @@ mod call {
 /// First bytes of a call's result, numbered after those in `processor.rs`.
 const NEEDS_CONFIGURATION: u8 = b'4';
 pub(super) const NOT_INSTALLED: u8 = b'5';
-/// What a traced rule of [`Text::only`] threw: the id of the rule that ESLint was setting up, or nothing once every rule is set
-/// up, a line break, then the message.
+/// What a traced rule in [`Text::only`] threw: the id of the rule ESLint was setting up, or nothing once every rule is
+/// set up, then a line break and the message.
 const THROWN_BY_RULES: u8 = b'8';
 
 pub(super) const PLUGIN_PROTOCOL_ERROR: &[u8] =
@@ -72,11 +72,11 @@ pub struct Text<'t> {
     pub text: &'t [u8],
     /// ESLint's `disableFixes`.
     pub without_fixes: bool,
-    /// Only these rules run, and the comments that disable rules are not reported as unused: what is reported is merged
-    /// with what the rules here report about the same file, and that is what the comments are applied to. `None`: all.
+    /// Only these rules run, and unused disable comments aren't reported: the reports are merged with the native rules'
+    /// reports for the same file, and the comments are applied to the result. `None` means all.
     pub only: Option<&'t [Box<[u8]>]>,
-    /// The parser makes no program of TypeScript, though the configuration asks for one: none of the rules that run reads
-    /// types.
+    /// True if the parser creates no TypeScript program even though the config asks for one, because none of the
+    /// running rules reads types.
     pub without_types: bool,
 }
 
@@ -101,7 +101,7 @@ pub struct Linted {
 pub enum EslintFailure {
     /// The project has no `eslint`.
     NotInstalled,
-    /// What was thrown, and when if that is known.
+    /// The thrown message, and when it was thrown, if known.
     Thrown(Vec<u8>, Option<ThrownWhile>),
 }
 

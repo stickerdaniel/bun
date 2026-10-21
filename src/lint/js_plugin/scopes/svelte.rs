@@ -1,13 +1,13 @@
-//! The scopes of a component as svelte-eslint-parser's scope manager has them, of the [variable view](crate::ast::svelte::variables)
-//! and the scopes of the program.
+//! A component's scopes as svelte-eslint-parser's scope manager has them, built from the [variable
+//! view](crate::ast::svelte::variables) and the program's scopes.
 //!
-//! - A scope that the lowering opens for a node of the component has that node as its `block`: the `{#each}`, the `{#snippet}`,
-//!   the `{:then}`. The wrapper that it opens around an `{:else if}` is no scope; what is in it is in the scope around it. A
-//!   `{:then}` or `{:catch}` without a parameter is a block, not a function.
-//! - The scopes and the references are in the order in which the scope manager comes to them in svelte-eslint-parser's script:
-//!   the scripts, the template, the snippets at its top ([`SvelteReference::place`]).
-//! - The variables, their definitions and the order of their references are those of the view. What svelte-eslint-parser
-//!   only adds to the references of a variable is in no scope's `references` or `through`.
+//! - A scope the lowering opens for a component node has that node as its `block`: the `{#each}`, the `{#snippet}`, the
+//!   `{:then}`. The wrapper it opens around an `{:else if}` isn't a scope, and its contents are in the enclosing scope.
+//!   A `{:then}` or `{:catch}` without a parameter is a block, not a function.
+//! - The scopes and references are in the order the scope manager reaches them in svelte-eslint-parser's script: the
+//!   scripts, the template, the snippets at its top ([`SvelteReference::place`]).
+//! - The variables, their definitions and the order of their references are the view's. References that
+//!   svelte-eslint-parser only adds to a variable's references are in no scope's `references` or `through`.
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -26,37 +26,37 @@ use crate::span::Span;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-/// `def.type` of a `ComputedVariable`, after those of [`crate::semantic::DeclarationKind`]: src/jsc/bindings/LintScopes.cpp
-/// has the same number.
+/// A `ComputedVariable`'s `def.type`, after the ones in [`crate::semantic::DeclarationKind`].
+/// src/jsc/bindings/LintScopes.cpp has the same number.
 pub(super) const COMPUTED_VARIABLE: u32 = 11;
 
-/// What [`Builder::collect_svelte`] has found besides what the builder has.
+/// What [`Builder::collect_svelte`] found in addition to the builder's own state.
 pub(super) struct Collected {
     /// `scopeManager.scopes`.
     pub(super) listed: Vec<u32>,
-    /// `scope.variables` of each scope but the global one.
+    /// `scope.variables` of each scope except the global one.
     pub(super) variables: Vec<Vec<u32>>,
     /// `variable.references` of each declared variable.
     pub(super) references: Vec<Vec<u32>>,
 }
 
-/// Where the scope manager comes to something: see the [module](self).
+/// Where the scope manager reaches something: see the [module](self).
 type Place = (Section, u32);
 
-/// A reference of a component, with its identifier, or one to the `const` of `x as const` with where it comes: at the
-/// [place](SvelteReference::place) of another, after it if `true`.
+/// A component reference with its identifier, or a reference to the `const` of `x as const` with its position: at
+/// another reference's [place](SvelteReference::place), after it if `true`.
 enum Item<'a, 't> {
     Of(SvelteReference<'a>, u32),
     ToConst(ReferenceRecord<'t>, (ScriptPlace, bool)),
 }
 
-/// The node of the tree that `node` is, if it is in it.
+/// The tree node for `node`, if it's in the tree.
 fn find<'a>(ids: &FxHashMap<VNode<'a>, u32>, node: Option<VNode<'a>>) -> u32 {
     node.and_then(|it| ids.get(&it)).copied().unwrap_or(NONE)
 }
 
-/// Of the names `found` that start at one place, the one that the scope manager has as the identifier there: of a shorthand
-/// property, an import or an export without `as`, and a shorthand attribute, the value.
+/// Of the names `found` that start at one position, the one the scope manager has as the identifier there: the value,
+/// for a shorthand property, an import or export without `as`, and a shorthand attribute.
 fn the_name<'a>(nodes: &[VNode<'a>], parents: &[u32], found: &[u32]) -> u32 {
     let [first, ..] = found else {
         return NONE;
@@ -87,8 +87,8 @@ fn the_name<'a>(nodes: &[VNode<'a>], parents: &[u32], found: &[u32]) -> u32 {
     value.unwrap_or(*first)
 }
 
-/// The names that a component's props are written with, of which svelte-eslint-parser makes the identifiers of the references
-/// that it adds to them (`addPropReference`): copies that are in no field. Of the numbered tree `nodes`.
+/// The names a component's props are written with, from which svelte-eslint-parser creates the identifiers of the
+/// references it adds to them (`addPropReference`): copies that are in no field. In terms of the numbered tree `nodes`.
 pub(in crate::js_plugin) fn copied_identifiers<'a>(
     file: &'a File<'a>,
     nodes: &[VNode<'a>],
@@ -117,7 +117,7 @@ pub(in crate::js_plugin) fn copied_identifiers<'a>(
 }
 
 impl<'t, 'a> Builder<'t, 'a> {
-    /// Takes the scopes, the variables, their definitions and the references of the component that `file` is the program of.
+    /// Collects the scopes, variables, definitions and references of the component whose program is `file`.
     pub(super) fn collect_svelte(&mut self, file: &'a File<'a>) -> Collected {
         let ids: FxHashMap<VNode<'a>, u32> = self.tree.nodes.iter().copied().zip(0..).collect();
         let (Some(component), Some(view)) = (file.svelte(), file.view()) else {
@@ -127,9 +127,9 @@ impl<'t, 'a> Builder<'t, 'a> {
                 references: Vec::new(),
             };
         };
-        // The names, by where they start in the program.
+        // The names, keyed by their start in the program.
         let mut names: FxHashMap<u32, SmallVec<[u32; 2]>> = FxHashMap::default();
-        // The other nodes, by their type and where they are in the component.
+        // The other nodes, keyed by type and component span.
         let mut by_place: FxHashMap<(u8, u32, u32), u32> = FxHashMap::default();
         for (node, id) in self.tree.nodes.iter().zip(0u32..) {
             let node_type = self.tree.node_type(id);
@@ -181,8 +181,8 @@ impl<'t, 'a> Builder<'t, 'a> {
             }
         };
 
-        // The scopes, by their ids in the program: the place of each in `self.scopes`, or that of the one around it where the
-        // scope manager has none.
+        // The scopes, by their program ids: each one's index in `self.scopes`, or the enclosing one's where the scope
+        // manager has none.
         let scopes: Vec<_> = file.scopes().collect();
         let mut place_of_scope: Vec<u32> = vec![NONE; scopes.len()];
         let mut places: Vec<Place> = Vec::new();
@@ -221,7 +221,7 @@ impl<'t, 'a> Builder<'t, 'a> {
             let upper = scope.parent().map(|it| place_of_scope[it.id().0 as usize]);
             let mut kind = scope.kind();
             let mut variable_scope = place_of_scope[scope.variable_scope().id().0 as usize];
-            // A clause of an `{#await}` without its parameter.
+            // An `{#await}` clause without its parameter.
             if let Some(owner) = owner
                 && matches!(
                     owner.tag(),
@@ -272,7 +272,7 @@ impl<'t, 'a> Builder<'t, 'a> {
         crate::utils::sort::sort_by_key(&mut listed, |&it| places[it as usize]);
         let scope_of = |scope: crate::semantic::Scope<'a>| place_of_scope[scope.id().0 as usize];
 
-        // The variables, scope by scope. The global scope has those that are declared there, and then the globals.
+        // The variables, scope by scope. The global scope has the ones declared there, then the globals.
         let mut variables: Vec<Vec<u32>> = vec![Vec::new(); self.scopes.len()];
         let mut index_of_variable: FxHashMap<u32, u32> = FxHashMap::default();
         for scope in &scopes {
@@ -337,15 +337,15 @@ impl<'t, 'a> Builder<'t, 'a> {
         }
         self.declared = self.variables.len() as u32;
 
-        // The references: those that the scope manager makes, in its order, then those that svelte-eslint-parser adds to
-        // variables alone. Those to the `const` of `x as const` are no references of the program: each comes right after the
-        // reference of its section that is the last before it in the tree.
+        // The references: the ones the scope manager creates, in its order, then the ones svelte-eslint-parser only
+        // adds to variables. References to the `const` of `x as const` aren't program references: each comes right
+        // after the last reference of its section that precedes it in the tree.
         let mut all: Vec<(SvelteReference<'a>, u32)> = (file.svelte_references_by_index())
             .map(|it| (it, name_at(it.span().start)))
             .filter(|it| it.1 != NONE)
             .collect();
         crate::utils::sort::sort_by_key(&mut all, |(it, _)| (it.is_virtual(), it.place()));
-        // The real ones by their sections and identifiers, the later of two with one identifier last.
+        // The real ones, sorted by section and identifier, the later of two with one identifier last.
         let mut real: Vec<(ScriptPlace, u32)> = (all.iter())
             .filter(|(it, _)| !it.is_virtual())
             .map(|(it, identifier)| (it.place(), *identifier))
@@ -417,8 +417,8 @@ impl<'t, 'a> Builder<'t, 'a> {
                     .and_then(Reference::write_expr)
                     .and_then(super::expression),
             );
-            // A store that is assigned, `$a = 1`: svelte-eslint-parser makes the reference of `a` that only reads, and keeps
-            // what is written.
+            // An assigned store, `$a = 1`: svelte-eslint-parser creates a read-only reference to `a`, and keeps the
+            // write.
             let assignment = self.tree.parent(identifier);
             if written == NONE
                 && !reference_flags.contains(ReferenceFlags::WRITE)
@@ -489,10 +489,11 @@ impl Builder<'_, '_> {
             .unwrap_or_default()
     }
 
-    /// With TypeScript, svelte-eslint-parser declares what it adds to the global scope in its script, so that its references
-    /// resolve to that declaration, and then takes the declaration out (`removeAllScopeAndVariableAndReference`): the references
-    /// are put back into `through` of the scope of the module, each where the binary search of `addAllReferences` finds a place
-    /// for it, before those of `generics`. `through`: the list of each scope. `names`: what it declares so, in the order in which it takes them out.
+    /// With TypeScript, svelte-eslint-parser declares what it adds to the global scope in its script, so references
+    /// resolve to that declaration, and then removes the declaration (`removeAllScopeAndVariableAndReference`): the
+    /// references go back into the module scope's `through`, each where `addAllReferences`' binary search places it,
+    /// before the `generics` ones. `through` holds each scope's list, and `names` what it declares this way, in removal
+    /// order.
     pub(super) fn put_back_into_through(
         &mut self,
         file: &File<'_>,
@@ -512,7 +513,7 @@ impl Builder<'_, '_> {
         let is_global = |reference: u32| {
             (self.references.get(reference as usize)).is_some_and(|it| it.flags & TO_GLOBAL != 0)
         };
-        // Those of `generics` come later.
+        // The `generics` ones come later.
         let is_of_generics = |reference: &u32| {
             let at = start_of(*reference);
             let code = file
@@ -545,15 +546,15 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// With TypeScript, svelte-eslint-parser has the argument of `$derived(a)` in a function in a function for its types, and
-    /// takes them out again (`transformForDollarDerived`): the references in `a` that are of no scope inside it go back into
-    /// `references` of the scope of the call, each where the binary search of `addAllReferences` finds a place for it.
-    /// `references`: the list of each scope.
+    /// With TypeScript, svelte-eslint-parser wraps the argument of `$derived(a)` in a function inside a function for
+    /// its types, and removes them again (`transformForDollarDerived`): the references in `a` that belong to no scope
+    /// inside it go back into the call scope's `references`, each where `addAllReferences`' binary search places it.
+    /// `references` holds each scope's list.
     pub(super) fn put_back_derived(&mut self, file: &File<'_>, references: &mut [u32]) {
         let view = file.view();
         let (nodes, records) = (self.tree.nodes, &self.references);
         let start_of = |reference: u32| start_in_file(nodes, records, view, reference);
-        // Of a call in the argument of another, svelte-eslint-parser changes nothing.
+        // svelte-eslint-parser changes nothing for a call inside another one's argument.
         let mut end_of_last = 0;
         let mut calls: Vec<(u32, u32, u32)> = Vec::new();
         for reference in &self.references {
@@ -611,7 +612,7 @@ impl Builder<'_, '_> {
     }
 }
 
-/// Where the identifier of the reference `reference` of `references`, a node of `nodes`, starts in the component.
+/// The component start of the identifier of `reference` in `references`, a node of `nodes`.
 fn start_in_file(
     nodes: &[VNode<'_>],
     references: &[ReferenceRecord<'_>],
@@ -626,8 +627,8 @@ fn start_in_file(
     })
 }
 
-/// svelte-eslint-parser's `addAllReferences`: `elements` into `list`, by where their identifiers start, which `start_of` says.
-/// Neither has to be sorted: the binary search goes where it goes.
+/// svelte-eslint-parser's `addAllReferences`: inserts `elements` into `list` by their identifiers' starts, which
+/// `start_of` returns. Neither has to be sorted, and the binary search lands wherever it lands.
 fn add_all_references(list: &mut Vec<u32>, elements: &[u32], start_of: &impl Fn(u32) -> u32) {
     let compare = |a: u32, b: u32| i64::from(start_of(a)) - i64::from(start_of(b));
     let sorted_last_index = |list: &[u32], element: u32| {
@@ -660,12 +661,12 @@ fn add_all_references(list: &mut Vec<u32>, elements: &[u32], start_of: &impl Fn(
     }
 }
 
-/// The node of the tree that is the node `id` of the component.
+/// The tree node for the component node `id`.
 fn svelte_vnode<'a>(file: &'a File<'a>, id: u32) -> VNode<'a> {
     VNode::of_svelte(file, crate::ast::svelte::SvelteId(id))
 }
 
-/// `def.node` or `def.parent` where it is a node of the program.
+/// `def.node` or `def.parent`, if it's a program node.
 fn def_vnode(node: Node<'_>) -> Option<VNode<'_>> {
     match node {
         Node::Stmt(statement)

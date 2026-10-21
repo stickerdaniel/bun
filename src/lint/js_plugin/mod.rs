@@ -18,9 +18,8 @@
 //!
 //! All offsets the program sees are UTF-16 code units and don't count the byte order mark (`units.rs`).
 //!
-//! The program of a component of Svelte is not what rules see: they see the tree of svelte-eslint-parser, with the text and the
-//! places of the component, which `crate::estree` makes of the program and the component together, and its scopes
-//! (`scopes.rs`).
+//! Rules don't see a Svelte component's program: they see svelte-eslint-parser's tree, with the component's text and
+//! positions, which `crate::estree` builds from the program and the component together, and its scopes (`scopes.rs`).
 
 mod ast;
 mod calls;

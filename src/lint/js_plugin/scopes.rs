@@ -269,7 +269,7 @@ struct Tree<'t, 'a> {
     parents: &'t [u32],
     /// The last node inside each node, or the node itself.
     last: Vec<u32>,
-    /// See [`Numbered::copied`]: where each is first among them.
+    /// See [`Numbered::copied`]: each node's first position among them.
     copied: FxHashMap<u32, u32>,
 }
 
@@ -317,7 +317,7 @@ impl<'t, 'a> Tree<'t, 'a> {
         }
     }
 
-    /// The copy of the node `id` that is after the tree, or `id`.
+    /// The copy of the node `id` after the tree, or `id`.
     fn copy_of(&self, id: u32) -> u32 {
         match self.copied.get(&id) {
             Some(&at) => self.nodes.len() as u32 + at,
@@ -905,7 +905,7 @@ struct Builder<'t, 'a> {
     /// For each scope: the list of the variables in `scope.taints`.
     taints: Vec<u32>,
     lists: Vec<u32>,
-    /// The references from here on are in no scope, only among those of their variables: see `svelte.rs`.
+    /// The references from here on are in no scope, only in their variables' references: see `svelte.rs`.
     virtual_from: u32,
 }
 
@@ -1416,7 +1416,7 @@ pub(super) struct ConfiguredGlobals {
     index_of: FxHashMap<Box<[u8]>, usize>,
     /// For each: [`IS_IN_LIB`] with [`IS_TYPE`] and [`IS_VALUE`] if a TypeScript library defines it too.
     lib_flags: Vec<u32>,
-    /// For each: its index among those that the program is given, which are those of the configuration, or [`NONE`].
+    /// For each one, its index among the globals the program gets, which are the config's, or [`NONE`].
     original: Vec<u32>,
 }
 
@@ -1447,8 +1447,8 @@ impl ConfiguredGlobals {
         self.list.iter()
     }
 
-    /// With `first` before the others, read only, unless they are among them: what svelte-eslint-parser adds to the global
-    /// scope of a component before ESLint adds what is configured (`addGlobalVariables`).
+    /// With `first` before the others, read-only, unless they're among them: what svelte-eslint-parser adds to a
+    /// component's global scope before ESLint adds the configured globals (`addGlobalVariables`).
     fn with_first(&self, first: &[&[u8]]) -> ConfiguredGlobals {
         let mut list: Vec<(Box<[u8]>, Global)> = Vec::new();
         let (mut lib_flags, mut original) = (Vec::new(), Vec::new());
@@ -1485,8 +1485,8 @@ impl ConfiguredGlobals {
         }
     }
 
-    /// The name of the global at `index` for the program: its index among the configured globals that it is given, or its
-    /// UTF-16 code units in `lists` where it is not among them.
+    /// The name of the global at `index` for the program: its index among the configured globals it gets, or its UTF-16
+    /// code units in `lists` if it's not among them.
     fn name_of(&self, index: usize, lists: &mut Vec<u32>) -> Name {
         match self.original.get(index).copied() {
             Some(at) if at != NONE => Name::Configured(at),
@@ -1642,7 +1642,7 @@ impl<'t, 'a> Builder<'t, 'a> {
                 flags_of.by_configured_index[index] | configured.lib_flags[index],
             );
             let variable = define(slot, name, configured.name_of(index, lists), flags);
-            // What svelte-eslint-parser adds is no global of ESLint's, unless the configuration names it as well.
+            // What svelte-eslint-parser adds isn't an ESLint global, unless the config names it too.
             if configured.original.get(index) == Some(&NONE) {
                 continue;
             }
@@ -2119,7 +2119,7 @@ pub(super) fn write<'t, 'a>(
     write_with(file, offsets, numbered, &configured, &first, out);
 }
 
-/// `svelte_globals`: what svelte-eslint-parser adds to the global scope of a component, in its order.
+/// `svelte_globals` holds what svelte-eslint-parser adds to a component's global scope, in its order.
 fn write_with<'t, 'a>(
     file: &'a File<'a>,
     offsets: &Units,
@@ -2322,7 +2322,7 @@ pub(super) fn mark_used<'a>(file: &'a File<'a>, indices: impl Iterator<Item = u3
     }
     let _scopes = file.with_eslint_scopes();
     let mut index = 0u32;
-    // Those of a component are those of the variable view, in the order of `svelte.rs`.
+    // A component's variables are the variable view's, in `svelte.rs` order.
     if file.svelte().is_some() {
         for scope in file.scopes() {
             for variable in file.svelte_variables_of(scope) {

@@ -61,7 +61,7 @@ pub enum Route {
 pub struct Processor {
     /// No module exports it, so a realm has to run the whole config file to get it.
     pub needs_config_file: bool,
-    /// Where it is named `plugin/name`: the file of the module that exports the plugin, if one does, and the name.
+    /// Set if it's named `plugin/name`: the file of the module that exports the plugin, if any, and the name.
     pub of_plugin: Option<(Option<Box<[u8]>>, Box<[u8]>)>,
     id: u32,
     /// `[id, location]`
@@ -186,8 +186,8 @@ fn message_of(json: &Json, offsets: &Utf16OffsetTable, find_rule: &FindRule) -> 
     }
 }
 
-/// `reportedOn`, which the rules that only ESLint runs on a file add: `[when, isOuter, end, nesting, selector, stage, twin]`
-/// (`worker/eslint.js`).
+/// `reportedOn`, which the rules that only ESLint runs on a file add: `[when, isOuter, end, nesting, selector, stage,
+/// twin]` (`worker/eslint.js`).
 pub(super) fn reported_on(
     json: Option<&Json>,
     to_bytes: impl Fn(u32) -> u32,

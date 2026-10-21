@@ -713,8 +713,8 @@ let currentListening = null;
 let fileIsSvelte = false;
 // `currentRule.rule.create()` is being called.
 let isCreating = false;
-// What it returned is checked and its listeners are read, which ESLint's `runRules` does outside of what it says of a rule: what
-// throws then is said without one.
+// True while the returned value is checked and its listeners are read, which ESLint's `runRules` does outside of its
+// per-rule error reporting, so a throw then is reported without a rule.
 let isReadingListeners = false;
 
 function addListeners(entry, listeners) {
@@ -1035,7 +1035,7 @@ function lint() {
     addListeners(entry, listeners);
     isReadingListeners = false;
   }
-  // `create_on_block` in host.rs: only the rules are made.
+  // `create_on_block` in host.rs: only create the rules.
   if ((flags & 2048) !== 0) return null;
   try {
     if (groups.length > 0) traverse();
