@@ -347,7 +347,8 @@ fn made_by_eslint(entry: &Entry<'_>) -> Option<Vec<u8>> {
 }
 
 /// Whether ESLint makes the rule `thrower`, which has thrown as it was made, before the rule `rule`: it makes them in the order
-/// of `config`, and the first that throws is the error of the file. What a listener throws (`None`) comes after all that.
+/// of `config`, and the first that throws is the error of the file. What throws once every rule is set up (`None`), as it
+/// parses selectors or calls listeners, comes after all that.
 fn is_made_before(config: &ResolvedConfig, thrower: Option<&[u8]>, rule: &[u8]) -> bool {
     let Some(thrower) = thrower else {
         return false;
@@ -357,11 +358,11 @@ fn is_made_before(config: &ResolvedConfig, thrower: Option<&[u8]>, rule: &[u8]) 
         .is_some_and(|it| it == thrower && it != rule)
 }
 
-/// The rule that ESLint was setting up when it threw what `linted` has, if it was then. `None`: a listener threw it.
+/// The rule that ESLint was setting up when it threw what `linted` has, if it was then. `None`: every rule was set up.
 fn thrower(linted: &LintResult) -> Option<&[u8]> {
     match &linted.thrown_while {
         Some(ThrownWhile::SettingUp(rule)) => Some(rule),
-        Some(ThrownWhile::Listening) => None,
+        Some(ThrownWhile::AfterSetUp) => None,
         // The worker traces no rule of an ESLint before 9.24: what its `Linter` says of a rule that fails to load.
         None => {
             let said = (linted.thrown.as_deref()?).strip_prefix(b"Error while loading rule '")?;

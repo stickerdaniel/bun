@@ -11,11 +11,12 @@ const CONFIGURE_ESLINT = 21;
 const NEEDS_ESLINT_CONFIGURATION = "4";
 const NOT_INSTALLED = "5";
 // What ESLint throws while the rules that only it runs lint a file for the other side, where the rules are traced: the id of the
-// rule that it was setting up, or nothing once a listener has run, then a line break, then the message.
+// rule that it was setting up, or nothing once every rule is set up, then a line break, then the message.
 const THROWN_BY_RULES = "8";
 
-// By the directory that it is looked for from: `{ Linter, FlatConfigArray }`, or `null` if it is not installed. `FlatConfigArray`,
-// which the package does not export, is `null` if it is not where it has been since ESLint 8.21.
+// By the directory that it is looked for from: `{ Linter, FlatConfigArray, traverses }`, or `null` if it is not installed.
+// `FlatConfigArray`, which the package does not export, is `null` if it is not where it has been since ESLint 8.21. `traverses`:
+// its `Linter` says when every rule is set up (`hookTraversal`).
 const eslintPackages = new Map();
 
 function eslintFrom(directory) {
@@ -29,15 +30,37 @@ function eslintFrom(directory) {
   } catch {}
   found = null;
   if (root !== null) {
-    found = { Linter: from("eslint").Linter, FlatConfigArray: null };
+    found = { Linter: from("eslint").Linter, FlatConfigArray: null, traverses: false };
     try {
       found.FlatConfigArray =
         require(nodePath.join(root, "lib", "config", "flat-config-array.js")).FlatConfigArray ?? null;
+    } catch {}
+    try {
+      const traverser = require(nodePath.join(root, "lib", "linter", "source-code-traverser.js")).SourceCodeTraverser;
+      found.traverses = hookTraversal(traverser?.prototype);
     } catch {}
   }
   loadingTime += performance.now() - started;
   eslintPackages.set(directory, found);
   return found;
+}
+
+// The prototypes of ESLint's `SourceCodeTraverser` whose `traverseSync` is hooked. The `runRules` of ESLint 10 and of late 9
+// (not 9.24) sets up every rule, then traverses with it: from then on, what throws is not of the setup of a rule.
+const hookedTraversals = new WeakSet();
+
+// Whether `prototype` has a `traverseSync`, which is then hooked.
+function hookTraversal(prototype) {
+  const traverse = prototype?.traverseSync;
+  if (typeof traverse !== "function") return false;
+  if (!hookedTraversals.has(prototype)) {
+    hookedTraversals.add(prototype);
+    prototype.traverseSync = function (...args) {
+      if (reports !== null) settingUp = null;
+      return traverse.apply(this, args);
+    };
+  }
+  return true;
 }
 
 // What stands for the plugin at `location` in a configuration. `rules`: by their names, the modules that export the rules
@@ -215,11 +238,13 @@ function configWith(config, overrides) {
 let reports = null;
 // The listener of a rule that runs: `{ when, node, selector, ofCodePath }`.
 let listening = null;
-// While `reports` is set: whether a rule has been traced, the id of the last rule that ESLint has begun to set up (to make, and to
-// read the listeners of), and whether a listener has run, after which every rule is set up.
+// While `reports` is set: whether a rule has been traced, whether the `Linter` says when every rule is set up (`traverses` of
+// `eslintFrom`), and the id of the rule whose setup what throws now is part of, or `null`. ESLint sets a rule up from `ruleFilter`
+// on: it makes it, checks what `create` returns and reads the listeners. Where the `Linter` traverses, all of that ends when it
+// does. Elsewhere it ends when `create` returns listeners, which say so themselves if reading them throws.
 let isTraced = false;
+let traverses = false;
 let settingUp = null;
-let hasListened = false;
 
 // What a message of a rule is reported on, as the other side orders what starts at one place (`ReportedOn`): `when` in a listener on
 // entering a node (0), on leaving it (1), at the end of its code path (2), on leaving the `Program` (3), when the code path of the
@@ -291,24 +316,37 @@ function createTraced(rule, context) {
   } catch (error) {
     throw asThrownInCreate(error);
   }
-  if (listeners === null || typeof listeners !== "object") return listeners;
-  return tracedListeners(listeners);
+  // ESLint throws itself where `create` returns nothing.
+  if (listeners === null || listeners === undefined) return listeners;
+  if (!traverses) settingUp = null;
+  if (typeof listeners !== "object") return listeners;
+  return tracedListeners(ruleId, listeners);
 }
 
 // `listeners` as ESLint reads them, whose listeners say when they run. ESLint enumerates and reads them after `create`, and each
-// key and listener is asked of `listeners` only then: what throws then does not say that the rule failed to load. The target is
-// empty, so that what `listeners` says of its properties, frozen or not, holds for the proxy.
-function tracedListeners(listeners) {
+// key and listener is asked of `listeners` only then: what throws then does not say that the rule failed to load, but is of the
+// setup of the rule `ruleId`. The target is empty, so that what `listeners` says of its properties, frozen or not, holds for the
+// proxy.
+function tracedListeners(ruleId, listeners) {
+  const asked = read => {
+    try {
+      return read();
+    } catch (error) {
+      if (reports !== null) settingUp = ruleId;
+      throw error;
+    }
+  };
   return new Proxy(
     {},
     {
-      ownKeys: () => Reflect.ownKeys(listeners),
-      getOwnPropertyDescriptor(_, key) {
-        const descriptor = Reflect.getOwnPropertyDescriptor(listeners, key);
-        return descriptor && { ...descriptor, configurable: true };
-      },
-      has: (_, key) => Reflect.has(listeners, key),
-      get: (_, key) => tracedListener(key, Reflect.get(listeners, key)),
+      ownKeys: () => asked(() => Reflect.ownKeys(listeners)),
+      getOwnPropertyDescriptor: (_, key) =>
+        asked(() => {
+          const descriptor = Reflect.getOwnPropertyDescriptor(listeners, key);
+          return descriptor && { ...descriptor, configurable: true };
+        }),
+      has: (_, key) => asked(() => Reflect.has(listeners, key)),
+      get: (_, key) => asked(() => tracedListener(key, Reflect.get(listeners, key))),
     },
   );
 }
@@ -321,7 +359,7 @@ function tracedListener(key, listener) {
   const selector = ofCodePath ? null : key;
   return function (...args) {
     const before = listening;
-    hasListened = true;
+    settingUp = null;
     listening = { when, node: ofCodePath ? args.at(-1) : args[0], selector, ofCodePath };
     try {
       return listener.apply(this, args);
@@ -479,7 +517,7 @@ async function builtConfiguration({ FlatConfigArray }, { basePath }, { object, p
   return Object.assign([], { getConfig: () => merged });
 }
 
-// By id: `{ linter, configs, options }`.
+// By id: `{ linter, configs, options, traverses }`.
 const eslintConfigurations = new Map();
 
 // `run`: what is the same for all files of a configuration file. `built`: `null` if the file needs all of that.
@@ -490,7 +528,8 @@ async function configureEslint([id, run, built]) {
   const configs = await (built === null ? wholeConfiguration(eslint, run) : builtConfiguration(eslint, run, built));
   loadingTime += performance.now() - started;
   const options = { ...run, aboutLayout: new Set(run.aboutLayout) };
-  eslintConfigurations.set(id, { linter: new eslint.Linter({ cwd, configType: "flat" }), configs, options });
+  const linter = new eslint.Linter({ cwd, configType: "flat" });
+  eslintConfigurations.set(id, { linter, configs, options, traverses: eslint.traverses });
   return DONE;
 }
 
@@ -602,10 +641,11 @@ function lintWithEslint() {
     how.ruleFilter = it => {
       const runs = only.has(it.ruleId) && isRun(it);
       // ESLint asks right before it sets the rule up, also one that has no `create` to trace.
-      if (runs && !hasListened) settingUp = it.ruleId;
+      if (runs) settingUp = it.ruleId;
       return runs;
     };
     how.reportUnusedDisableDirectives = "off";
+    traverses = configuration.traverses;
   }
   if (physicalLength !== pathLength) how.physicalFilename = messageText(20, 20 + physicalLength);
   if ((flags & WITHOUT_FIXES) !== 0) how.disableFixes = true;
@@ -624,13 +664,13 @@ function lintWithEslint() {
   } catch (error) {
     // ESLint before 9.24 gives no rule to trace: there the other side only has the message.
     if (!isTraced) throw error;
-    return THROWN_BY_RULES + (hasListened ? "" : settingUp) + "\n" + messageOf(error);
+    return THROWN_BY_RULES + (settingUp ?? "") + "\n" + messageOf(error);
   } finally {
     reports = null;
     listening = null;
     isTraced = false;
+    traverses = false;
     settingUp = null;
-    hasListened = false;
   }
   const config = configs.getConfig?.(name);
   return DONE + JSON.stringify([messages, suppressed, config === undefined ? [] : deprecatedRulesOf(config)]);

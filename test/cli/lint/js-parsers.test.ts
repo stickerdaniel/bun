@@ -6811,6 +6811,55 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
+  // A comment configures `local/bad`, so only ESLint runs it. `svelte/no-inspect` fails to load where the routes of SvelteKit are no
+  // string. ESLint parses the keys of the listeners as selectors and calls the listeners once it has made every rule, so what
+  // `local/bad` throws there comes after `svelte/no-inspect` in either order, also where the `eslint` has no `SourceCodeTraverser`,
+  // whose traversal says that every rule is set up. Its keys and listeners it reads as it sets `local/bad` up: what they throw
+  // fails first if `local/bad` comes first. What is expected is what ESLint 10.11.0 says with the same rules and comment.
+  const loading =
+    "Error while loading rule 'svelte/no-inspect': ((intermediate value) ?? (intermediate value))?.replace is not a function";
+  test.each(
+    [
+      ["a key that is no selector", `{ "Program[": () => {} }`, loading],
+      ["a listener that is no function", "{ Program: 5 }", loading],
+      [
+        "a listener that throws as it is read",
+        `{ get Program() { throw new Error("getter failure"); } }`,
+        "getter failure",
+      ],
+      [
+        "keys that throw as they are read",
+        `new Proxy({}, { ownKeys() { throw new Error("keys failure"); } })`,
+        "keys failure",
+      ],
+    ].flatMap(([what, listeners, ifFirst]) =>
+      [true, false].flatMap(withTraverser =>
+        ["bad", "native"].map(first => [what, withTraverser, first, listeners, first === "bad" ? ifFirst : loading]),
+      ),
+    ),
+  )(
+    "of a rule that only ESLint runs with %s and one here that fails to load, the first to fail as it is set up fails (traverser: %p, %s first)",
+    async (_, withTraverser, first, listeners, said) => {
+      const order = first === "bad" ? ["local/bad", "svelte/no-inspect"] : ["svelte/no-inspect", "local/bad"];
+      const files = {
+        ...svelteRules('<script>/* eslint local/bad: "error" */</script>\n<p></p>\n', {}),
+        ...eslintTen(withTraverser as boolean),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "export default { kit: { files: { routes: 42 } } };\n",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const bad = { create: () => (${listeners}) };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { svelte, local: { rules: { bad } } },
+            rules: ${JSON.stringify(Object.fromEntries(order.map(it => [it, "error"])))} }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toBe(`error: ${said}\nOccurred while linting <dir>/a.svelte`);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
   // `local/boom` runs here, in the host, and throws as it is made.
   test.each([
     [["local/boom", "svelte/no-inspect"], "local/boom", "Local failure"],

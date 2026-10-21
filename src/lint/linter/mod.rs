@@ -226,8 +226,8 @@ pub enum ThrownWhile {
     /// It was setting up the rule with this id: making it, or reading the listeners that it made. It makes the rules in the
     /// order of the configuration, so those after it were not made.
     SettingUp(Box<[u8]>),
-    /// A listener had run: every rule was made.
-    Listening,
+    /// Every rule was set up: ESLint was parsing the keys of the listeners as selectors, or calling the listeners.
+    AfterSetUp,
 }
 
 /// `S` is its set of rules.
