@@ -16,17 +16,18 @@ const ASSIGNMENT_TO_REACTIVE_VALUE: &Message =
 const ASSIGNMENT_TO_REACTIVE_VALUE_PROP: &Message =
     &Message::new("assignmentToReactiveValueProp", "Assignment to property of reactive value '{{name}}'.");
 
-/// What reassigns a value, of [`reassignment`].
+/// What reassigns a value, from [`reassignment`].
 enum Reassigned<'a> {
     Node(Node<'a>),
-    /// `bind:` of the component.
+    /// A component's `bind:`.
     Binding(SvelteNode<'a>),
 }
 
-/// The methods of an array that change it.
+/// The array methods that mutate the array.
 const MUTATING: [&[u8]; 9] = [b"push", b"pop", b"shift", b"unshift", b"reverse", b"splice", b"sort", b"copyWithin", b"fill"];
 
-/// `getReassignData`: what reassigns the value of `id`, or a property of it, and how many member accesses lead there.
+/// `getReassignData`: what reassigns the value of `id` or one of its properties, and how many member accesses lead
+/// there.
 fn reassignment<'a>(id: Expr<'a>) -> Option<(Reassigned<'a>, usize)> {
     let mut path: Vec<Expr<'a>> = Vec::new();
     let mut node = id;
@@ -62,7 +63,7 @@ fn reassignment<'a>(id: Expr<'a>) -> Option<(Reassigned<'a>, usize)> {
                 let is_reassign = matches!(op, UnOp::Delete | UnOp::PreInc | UnOp::PreDec | UnOp::PostInc | UnOp::PostDec);
                 return is_reassign.then_some((Reassigned::Node(Node::Expr(parent)), path.len()));
             }
-            // A default of a pattern is no assignment.
+            // A pattern's default isn't an assignment.
             ExprKind::Assign { .. } if parent.is_assignment_target() => return None,
             ExprKind::Assign { target, .. } => {
                 return (target == node).then_some((Reassigned::Node(Node::Expr(parent)), path.len()));
@@ -103,7 +104,7 @@ impl Rule for NoReactiveReassign {
         (file.svelte().is_some() && should_run(file, WITHOUT_RUNES)).then_some(())
     }
 
-    /// Upstream's listener of `SvelteReactiveStatement`.
+    /// Upstream's `SvelteReactiveStatement` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         for reactive in reactive_statements(file) {

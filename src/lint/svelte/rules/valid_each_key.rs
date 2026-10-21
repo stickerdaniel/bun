@@ -29,7 +29,7 @@ impl Rule for ValidEachKey {
         };
         let file = cx.file();
         let within = key_node.span();
-        // A variable of the scope of the key that the item or the index of this block declares, and that the key uses.
+        // A variable in the key's scope that this block's item or index declares, and that the key uses.
         let uses_its_variable = file.svelte_variables_of(key_node.scope()).any(|variable| {
             let is_declared_here = variable.definitions().any(|it| it.node() == Some(DefNode::Svelte(node)));
             is_declared_here && variable.references().any(|it| within.contains(it.span()))

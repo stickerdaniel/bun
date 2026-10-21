@@ -16,20 +16,20 @@ const NOT_A_STRING: &Message = &Message::new(
 
 pub struct Ignoring<'a> {
     shared: &'a Shared,
-    /// Of `shared`.
+    /// The index in `shared`.
     at: usize,
     read: Read,
     component: &'a Component,
-    /// The start and the end tag of each script, in the order of ESLint's traversal once they are sorted.
+    /// The start and end tag of each script, in ESLint's traversal order once sorted.
     scripts: Vec<(SvelteId, Option<Span>, Option<Span>)>,
 }
 
-/// What became of `settings.svelte.ignoreWarnings`.
+/// The outcome of reading `settings.svelte.ignoreWarnings`.
 enum Read {
     Ok(Arc<IgnoreWarnings>),
-    /// It is reported, and nothing is ignored.
+    /// It's reported, and nothing is ignored.
     Refused(Message),
-    /// `new RegExp` throws: the message.
+    /// `new RegExp` throws this message.
     Throws(Vec<u8>),
 }
 
@@ -106,12 +106,12 @@ impl Rule for System {
             ..
         } = &mut cx.state;
         let ignored = || Rules::Ignored(Arc::clone(&warnings));
-        // In the order of ESLint's traversal.
+        // In ESLint's traversal order.
         bun_lint::utils::sort::sort_by_key(scripts, |it| it.0);
         shared.comment_directives(*at, |directives| {
             let first = Loc { line: 1, column: 0 };
             directives.disable_block(first, ignored(), first);
-            // Only the markup: each script is enabled.
+            // Only the markup is covered: each script is re-enabled.
             for &(_, start_tag, end_tag) in scripts.iter() {
                 let Some(start_tag) = start_tag else {
                     continue;

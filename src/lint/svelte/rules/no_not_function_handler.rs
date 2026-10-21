@@ -12,7 +12,7 @@ pub struct NoNotFunctionHandler;
 
 const UNEXPECTED: &Message = &Message::new("unexpected", "Unexpected {{phrase}} in event handler.");
 
-/// `findRootExpression`: what a constant that `e` names is initialized with, and so on. Each identifier is looked at once.
+/// `findRootExpression`: the initializer of a constant `e` names, and so on. Each identifier is visited once.
 fn root_expression(mut e: Expr<'_>) -> Expr<'_> {
     let mut seen = FxHashSet::default();
     while e.as_ident().is_some() && seen.insert(e) {
@@ -24,7 +24,7 @@ fn root_expression(mut e: Expr<'_>) -> Expr<'_> {
     e
 }
 
-/// What the constant that `e` alone declares with `const` is initialized with.
+/// The initializer of the constant that `e` alone declares with `const`.
 fn initializer(e: Expr<'_>) -> Option<Expr<'_>> {
     let variable = find_variable(e)?;
     let mut definitions = variable.definitions();

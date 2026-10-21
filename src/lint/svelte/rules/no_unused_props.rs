@@ -35,7 +35,7 @@ const SELECTOR: &str = "VariableDeclaration > VariableDeclarator";
 /// Bound the native recursion through nested property types, independently of JavaScript's stack limit.
 const MAX_DEPTH: usize = 1000;
 
-/// The patterns of the options, with the state of their regular expressions in this file, or what `new RegExp` threw.
+/// The options' patterns, with their regular expressions' state in this file, or what `new RegExp` threw.
 pub struct State {
     patterns: Result<Patterns, Vec<u8>>,
 }
@@ -52,7 +52,7 @@ impl NoUnusedProps {
     }
 }
 
-/// What is reported, in the order of the calls of `context.report`.
+/// A finding to report, in the order of the `context.report` calls.
 enum Found<'a> {
     Prop(&'a [u8]),
     Nested(&'a [u8], Vec<u8>),
@@ -165,13 +165,13 @@ fn is_class_type(ty: Type<'_>) -> bool {
             .is_some_and(|it| it.members().iter().any(|it| it.name() == b"prototype"))
 }
 
-/// `isBuiltInProperty`: its first declaration is in a library of TypeScript.
+/// `isBuiltInProperty`: true if its first declaration is in a TypeScript library.
 fn is_built_in(property: TsSymbol<'_>) -> bool {
     let first = property.declarations().next();
     first.is_some_and(|it| it.get_source_file().is_default_library())
 }
 
-/// `isInternalProperty`: it is declared, and only in the component.
+/// `isInternalProperty`: true if it's declared, and only in the component.
 fn is_internal(property: TsSymbol<'_>) -> bool {
     let mut declarations = property.declarations();
     declarations.len() > 0 && declarations.all(|it| it.get_source_file().is_linted_file())
@@ -188,8 +188,8 @@ fn joined<'a>(parts: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
     out
 }
 
-/// `getUsedNestedPropertyPathsArray`: the paths of the properties that are read of the variable that `binding` declares, each
-/// after `prefix`, into `used`, and of those that are spread into `spread`.
+/// `getUsedNestedPropertyPathsArray`: adds the paths of the properties read from the variable that `binding` declares,
+/// each after `prefix`, to `used`, and the spread ones to `spread`.
 fn used_paths<'a>(
     binding: Pat<'a>,
     prefix: Option<&'a [u8]>,
@@ -207,8 +207,8 @@ fn used_paths<'a>(
         .filter_map(|it| it.expr())
         .filter(|it| it.span().start != declared_at && is_seen(it))
         .collect();
-    // `analyzeStoreScope`: svelte-eslint-parser has each `$x` that is no global of Svelte as a reference of `x`. The program
-    // declares `$x` in glue.
+    // `analyzeStoreScope`: svelte-eslint-parser has each `$x` that isn't a Svelte global as a reference to `x`. The
+    // program declares `$x` in glue.
     let store = [&b"$"[..], symbol.name().bytes()].concat();
     let is_made_up = |it: &Symbol<'a>| {
         (it.declarations().filter_map(|it| it.name_span()))
@@ -232,8 +232,8 @@ fn used_paths<'a>(
     }
 }
 
-/// `getPropertyPath`: the names of the members that are read of `e`, each of the one before, and whether what they come to
-/// is spread.
+/// `getPropertyPath`: the names of the members read from `e`, each from the previous one, and whether the result is
+/// spread.
 fn property_path<'a>(e: Expr<'a>) -> (Vec<&'a [u8]>, bool) {
     // ESLint has `TSQualifiedName` here, not `MemberExpression`. Keep the reference's empty path.
     if e.is_in_type_query() {
@@ -247,7 +247,7 @@ fn property_path<'a>(e: Expr<'a>) -> (Vec<&'a [u8]>, bool) {
         if current != e && current.is_chain_root() {
             return (path, false);
         }
-        // Its parent is a node of the component.
+        // Its parent is a component node.
         if let Some((owner, code)) = file.svelte_owner(Node::Expr(current))
             && code.node() == Some(Node::Expr(current))
         {
@@ -275,7 +275,7 @@ fn property_path<'a>(e: Expr<'a>) -> (Vec<&'a [u8]>, bool) {
     }
 }
 
-/// `normalizeUsedPaths`, each path joined by `.`: without those that a shorter one starts.
+/// `normalizeUsedPaths`, each path joined by `.`: without the paths that a shorter one is a prefix of.
 fn normalized(mut paths: Vec<Vec<&[u8]>>, allow_unused_nested: bool) -> Vec<Vec<u8>> {
     bun_lint::utils::sort::sort_by_key(&mut paths, Vec::len);
     let mut kept: Vec<Vec<&[u8]>> = Vec::new();
@@ -292,8 +292,8 @@ fn normalized(mut paths: Vec<Vec<&[u8]>>, allow_unused_nested: bool) -> Vec<Vec<
     kept.iter().map(join).collect()
 }
 
-/// `getUsedPropertyNamesFromPattern`: the `originalName` of each property of the pattern `props`, and the binding of each that
-/// binds a name. `None` where a rest element takes all the others.
+/// `getUsedPropertyNamesFromPattern`: the `originalName` of each property in the pattern `props`, and the binding of
+/// each one that binds a name. `None` if a rest element takes all the others.
 fn declared_names<'a>(props: List<'a, PatProp<'a>>) -> Option<(Vec<&'a [u8]>, Vec<Pat<'a>>)> {
     let mut names = Vec::new();
     let mut bindings = Vec::new();
@@ -418,7 +418,7 @@ impl Rule for NoUnusedProps {
         }
     }
 
-    /// Upstream compiles the patterns of the options when it is created for a file with types.
+    /// Upstream compiles the options' patterns when it's created for a file with types.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         if let Err(message) = &cx.state.patterns {
             cx.throw_on_creation(message.clone());

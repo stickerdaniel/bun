@@ -1,7 +1,7 @@
 use crate::conditions::Condition;
 use bun_lint::ast::svelte::{KitFileType, Role, SvelteNode, SvelteTag};
 
-/// Where the rules about the routes of SvelteKit run.
+/// Where the SvelteKit route rules run.
 pub(crate) const IN_ROUTES: &[Condition] = &[Condition {
     svelte_versions: &[],
     svelte_file_types: &[],
@@ -10,7 +10,7 @@ pub(crate) const IN_ROUTES: &[Condition] = &[Condition {
     svelte_kit_versions: &[],
 }];
 
-/// The attributes of the start tag of `script` that are named `name`.
+/// The attributes named `name` on `script`'s start tag.
 pub(crate) fn attributes<'a>(
     script: SvelteNode<'a>,
     name: &'a [u8],
@@ -22,13 +22,13 @@ pub(crate) fn attributes<'a>(
     all.filter(move |it| it.tag() == SvelteTag::Attribute && it.name() == name)
 }
 
-/// Whether `attribute` has the text `module` among its values: `context="module"`.
+/// True if `attribute` has the text `module` among its values: `context="module"`.
 pub(crate) fn says_module(attribute: SvelteNode<'_>) -> bool {
     (attribute.nodes(Role::Value))
         .any(|it| it.tag() == SvelteTag::Literal && it.text() == b"module")
 }
 
-/// A script at the top level of the component: `Program > SvelteScriptElement`.
+/// True for a top-level script in the component: `Program > SvelteScriptElement`.
 pub(crate) fn is_top_level(script: SvelteNode<'_>) -> bool {
     script.tag() == SvelteTag::ScriptElement
         && script

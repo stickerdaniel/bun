@@ -11,7 +11,7 @@ const UNEXPECTED: &Message = &Message::new(
     "This branch can never execute. Its condition is a duplicate or covered by previous conditions in the `{#if}` / `{:else if}` chain.",
 );
 
-/// `buildOrOperands`: `node`, and the operands of its `||`, each split by `&&`.
+/// `buildOrOperands`: `node`, and its `||` operands, each split by `&&`.
 struct OrOperands<'a> {
     node: Expr<'a>,
     operands: no_dupe_else_if::OrOperands<'a>,
@@ -53,7 +53,7 @@ impl Rule for NoDupeElseIfBlocks {
             _ => vec![test],
         };
         let mut to_check: Vec<OrOperands<'a>> = conditions.into_iter().map(or_operands).collect();
-        // `iterateIfElseIf`: the `{#if}` around each `{:else}` that the block is a child of.
+        // `iterateIfElseIf`: the `{#if}` around each `{:else}` the block is a child of.
         let mut target = node;
         while let Some(else_block) = target.parent()
             && else_block.tag() == SvelteTag::ElseBlock

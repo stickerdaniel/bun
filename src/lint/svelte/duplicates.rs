@@ -1,10 +1,10 @@
 use bun_lint::ast::svelte::{Role, SvelteKind, SvelteNode, SvelteTag};
 use bun_lint::prelude::*;
 
-/// The directives of `kind` (`EventHandler`, `Action`) of a start tag that repeat another one: the same key, and the same
-/// tokens of their expressions or neither has one. By key in the order in which each first comes, a group each of those with
-/// equal expressions, in order. What `svelte/no-dupe-on-directives` and `svelte/no-dupe-use-directives` report when they
-/// leave the tag.
+/// The directives of `kind` (`EventHandler`, `Action`) on a start tag that repeat another one: the same key, and the
+/// same expression tokens or no expression on either. Grouped by key in order of first appearance, then into groups
+/// with equal expressions, in order. This is what `svelte/no-dupe-on-directives` and `svelte/no-dupe-use-directives`
+/// report when they leave the tag.
 pub(crate) fn duplicates<'a>(
     start_tag: SvelteNode<'a>,
     kind: SvelteKind,
@@ -44,7 +44,8 @@ pub(crate) fn duplicates<'a>(
     groups.filter(|it| it.1.len() > 1).collect()
 }
 
-/// `loc.start.line` of the other first directive of `group`, which `node` is in: the first, or the second for the first.
+/// `loc.start.line` of the first directive in `group` other than `node`: the first one, or the second if `node` is the
+/// first.
 pub(crate) fn line_of_other<'a>(group: &[SvelteNode<'a>], node: SvelteNode<'a>) -> u32 {
     let other = match group.first() {
         Some(&first) if first != node => first,

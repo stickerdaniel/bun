@@ -79,7 +79,7 @@ fn equal<'a>(a: Expr<'a>, b: Expr<'a>) -> bool {
     can_have_equal_tokens(a, b) && ast_utils::equal_tokens(a.file(), a, b)
 }
 
-/// ESLint's `isSubset`: each of `a` is [equal](equal) to one of `b`.
+/// ESLint's `isSubset`: true if each of `a` is [equal](equal) to one of `b`.
 pub fn is_subset<'a>(a: &[Expr<'a>], b: &[Expr<'a>]) -> bool {
     a.iter().all(|a| b.iter().any(|b| equal(*a, *b)))
 }

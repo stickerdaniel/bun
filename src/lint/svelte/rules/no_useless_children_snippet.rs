@@ -33,7 +33,7 @@ impl Rule for NoUselessChildrenSnippet {
     fn svelte_node<'a>(&self, node: SvelteNode<'a>, cx: &mut Cx<'a, Self>) {
         let is_in_element = node.parent().is_some_and(|it| it.tag() == SvelteTag::Element);
         let is_children = node.code(Role::Id).is_some_and(|it| it.text() == b"children");
-        // Between the parentheses there can be comments and nothing else.
+        // Only comments can be between the parentheses.
         let has_params = node.code(Role::Params).is_some_and(|it| it.roots().next().is_some());
         if is_in_element && is_children && !has_params {
             cx.report(node, USELESS_SNIPPET);

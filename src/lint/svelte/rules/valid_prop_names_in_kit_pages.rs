@@ -17,14 +17,14 @@ const LEGACY_PAGE_PROP_NAMES: &[&str] = &["data", "form", "params", "snapshot", 
 const LAYOUT_PROP_NAMES: &[&str] = &["data", "form", "params", "snapshot", "children"];
 const ERROR_PROP_NAMES: &[&str] = &["error"];
 
-/// The selectors of the listeners, on the same declarator: of Svelte 5 and of 3 and 4.
+/// The listeners' selectors, on the same declarator: for Svelte 5, and for 3 and 4.
 const OF_PROPS: &str = "VariableDeclaration > VariableDeclarator";
 const OF_EXPORTS: &str = "ExportNamedDeclaration > VariableDeclaration > VariableDeclarator";
 
 impl Rule for ValidPropNamesInKitPages {
     const META: Meta = Meta::plugin(Plugin::Svelte, "valid-prop-names-in-kit-pages", Kind::Problem).recommended();
     const ON: On = On::new().var_decls();
-    /// The names of the props that the route takes with `$props()`.
+    /// The names of the props the route takes with `$props()`.
     type State<'a> = &'static [&'static str];
 
     fn new(_: &Options) -> Self {
@@ -46,7 +46,7 @@ impl Rule for ValidPropNamesInKitPages {
 
     fn var_decl<'a>(&self, declarator: VarDecl<'a>, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
-        // In a script at the top level that is not `<script context="module">` or `<script module>`.
+        // In a top-level script that isn't `<script context="module">` or `<script module>`.
         let Some((script, _)) = file.svelte_owner(Node::VarDecl(declarator)) else {
             return;
         };
@@ -79,7 +79,7 @@ impl Rule for ValidPropNamesInKitPages {
     }
 }
 
-/// `checkProp`: each key of the object pattern that `declarator` declares that is a name but none of `names`.
+/// `checkProp`: each key of the object pattern `declarator` declares that's a name but none of `names`.
 fn check<'a>(
     declarator: VarDecl<'a>,
     names: &[&str],

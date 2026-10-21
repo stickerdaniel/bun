@@ -1,23 +1,24 @@
-//! eslint-plugin-svelte's `parseStyleAttributeValue` (`utils/css-utils/style-attribute.js`), as far as its rules about the
-//! declarations of a start tag read it. The value of a `style` attribute is parsed as its `TemplateSafeParser` parses it
-//! (`bun_format::css::parse_safe_template`), with each mustache in it as a word. A mustache between declarations is an inline
-//! style: the declarations of the strings and templates that its expression can be, through `?:`, `&&`, `||` and `??`.
+//! eslint-plugin-svelte's `parseStyleAttributeValue` (`utils/css-utils/style-attribute.js`), as far as its rules about
+//! a start tag's declarations read it. A `style` attribute's value is parsed the way its `TemplateSafeParser` parses it
+//! (`bun_format::css::parse_safe_template`), with each mustache in it as a word. A mustache between declarations is an
+//! inline style: the declarations of the strings and templates its expression can evaluate to, through `?:`, `&&`, `||`
+//! and `??`.
 
 use bun_core::StackCheck;
 use bun_format::css::{SafeStatement, parse_safe_template};
 use bun_lint::ast::svelte::{Role, SvelteNode, SvelteTag};
 use bun_lint::prelude::*;
 
-/// A declaration: the property as written, and where it is in the component.
+/// A declaration: the property as written, and its span in the component.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Declaration<'a> {
     pub(crate) prop: &'a [u8],
     pub(crate) span: Span,
 }
 
-/// `iterateStyleDeclSetFromAttrs` of the rules, for the start tag `tag`: of each `style:` directive its declaration, and of
-/// each `style` attribute that the plugin reads one set for each declaration and one for each inline style, with the
-/// declarations of all that it can be.
+/// The rules' `iterateStyleDeclSetFromAttrs` for the start tag `tag`: each `style:` directive's declaration, and for
+/// each `style` attribute the plugin reads, one set per declaration and one per inline style, with the declarations of
+/// every value it can have.
 pub(crate) fn declaration_sets<'a>(tag: SvelteNode<'a>) -> Vec<Vec<Declaration<'a>>> {
     let file = tag.file();
     let Some(text) = file.svelte().map(|it| it.text()) else {
@@ -75,24 +76,24 @@ pub(crate) fn declaration_sets<'a>(tag: SvelteNode<'a>) -> Vec<Vec<Declaration<'
     sets
 }
 
-/// A node of `convertRoot`, of those that the rules read.
+/// A `convertRoot` node, of the kinds the rules read.
 enum Item<'a> {
     Declaration(Declaration<'a>),
     Comment,
-    /// `SvelteStyleInline`: an interpolation, a mustache or a substitution of a template, and its expression.
+    /// `SvelteStyleInline`: an interpolation (a mustache or a template substitution), and its expression.
     Inline(Option<Expr<'a>>),
 }
 
 struct Style<'a> {
     file: &'a File<'a>,
-    /// Of the component.
+    /// The component's.
     text: &'a [u8],
     stack: StackCheck,
 }
 
 impl<'a> Style<'a> {
-    /// `convertRoot` of the style sheet `css`, which starts at `start` in the component, with `interpolations` in it, each
-    /// with where it is in the component. `None`: the plugin does not read it.
+    /// `convertRoot` of the style sheet `css`, which starts at `start` in the component and contains `interpolations`,
+    /// each with its component span. `None` if the plugin doesn't read it.
     fn root(
         &self,
         css: &'a [u8],
@@ -160,14 +161,14 @@ impl<'a> Style<'a> {
         }
     }
 
-    /// `getInlineStyle` of a string or a template, whose text is a style sheet.
+    /// `getInlineStyle` of a string or a template whose text is a style sheet.
     fn inline_style(&self, e: Expr<'a>) -> Option<Vec<Item<'a>>> {
         if !self.stack.is_safe_to_recurse() {
             return None;
         }
         let view = self.file.view()?;
         let span = e.span();
-        // The lowering has the code as it is written, so what is in it is where the code is.
+        // The lowering keeps the code as written, so its contents are at the code's position.
         let base = view.in_file(span.start);
         let in_component = |offset: u32| base + offset.saturating_sub(span.start);
         let start = in_component(span.start) + 1;
@@ -190,7 +191,7 @@ impl<'a> Style<'a> {
     }
 }
 
-/// `extractExpressions`: the strings and templates that `e` can be, in order.
+/// `extractExpressions`: the strings and templates `e` can evaluate to, in order.
 fn inline_styles(e: Expr<'_>) -> Vec<Expr<'_>> {
     let (mut found, mut pending) = (Vec::new(), vec![e]);
     while let Some(e) = pending.pop() {
@@ -208,8 +209,9 @@ fn inline_styles(e: Expr<'_>) -> Vec<Expr<'_>> {
     found
 }
 
-/// Where the property of the declaration that starts at `start` of `css` ends for the plugin: `start` and as many UTF-16 code
-/// units as `prop` has. Without a `_` or `*` before it that is where it ends, else one code unit before that.
+/// The end of the property of the declaration that starts at `start` in `css`, for the plugin: `start` plus as many
+/// UTF-16 code units as `prop` has. Without a `_` or `*` before it, that's where it ends, otherwise one code unit
+/// earlier.
 fn prop_end(css: &[u8], start: u32, prop: (u32, u32)) -> u32 {
     if prop.0 == start {
         return prop.1;

@@ -12,7 +12,7 @@ pub struct NoUnusedSvelteIgnore;
 const UNUSED: &Message = &Message::new("unused", "svelte-ignore comment is used, but not warned");
 const MISSING_CODE: &Message = &Message::new("missingCode", "svelte-ignore comment must include the code");
 
-/// `CSS_WARN_CODES` of eslint-plugin-svelte: what a style sheet that is not compiled can be warned about.
+/// eslint-plugin-svelte's `CSS_WARN_CODES`: the warnings a style sheet that isn't compiled could get.
 const CSS_WARN_CODES: &[&[u8]] = &[
     b"css-unused-selector",
     b"css_unused_selector",
@@ -30,13 +30,14 @@ impl Rule for NoUnusedSvelteIgnore {
         NoUnusedSvelteIgnore
     }
 
-    /// Where the configuration has not loaded eslint-plugin-svelte, nothing runs the project's compiler, and nothing is reported.
+    /// If the config hasn't loaded eslint-plugin-svelte, nothing runs the project's compiler, and nothing is reported.
     fn start<'a>(&self, file: &'a File<'a>) -> Option<()> {
         let component = file.svelte().filter(|_| file.svelte_compiler().is_some())?;
         strings::contains(component.text(), b"svelte-ignore").then_some(())
     }
 
-    /// All in `create`: the comments without a code, then those that the compiler warns about nothing under.
+    /// Everything happens in `create`: first the comments without a code, then the ones under which the compiler warns
+    /// about nothing.
     fn finish(&self, cx: &mut Cx<'_, Self>) {
         let file = cx.file();
         let Some(root) = file.svelte_root() else {
@@ -63,17 +64,19 @@ impl Rule for NoUnusedSvelteIgnore {
     }
 }
 
-/// What the compiler has said about the component.
+/// The compiler's results for the component.
 struct Warned<'a> {
-    /// `reactive-component`, which Svelte 4 does not warn about without code to generate, is not looked at.
+    /// True for Svelte 4, which doesn't warn about `reactive-component` without code to generate, so that code is
+    /// skipped.
     is_before_five: bool,
-    /// The style sheets that were blanked, as `getSvelteCompileWarnings` has them.
+    /// The blanked style sheets, as `getSvelteCompileWarnings` has them.
     stripped: Vec<SvelteNode<'a>>,
-    /// Each warning with a code, and where it starts and ends in the component.
+    /// Each warning with a code, and its start and end in the component.
     warnings: Vec<(Vec<u8>, Option<u32>, Option<u32>)>,
 }
 
-/// The top-level style sheets in another language than CSS, with that language: `extractStyleElementsWithLangOtherThanCSS`.
+/// The top-level style sheets in a language other than CSS, with that language:
+/// `extractStyleElementsWithLangOtherThanCSS`.
 fn styles_in_other_languages<'a>(root: SvelteNode<'a>) -> Vec<(SvelteNode<'a>, Vec<u8>)> {
     (root.nodes(Role::Body))
         .filter(|it| it.tag() == SvelteTag::StyleElement)
@@ -82,7 +85,7 @@ fn styles_in_other_languages<'a>(root: SvelteNode<'a>) -> Vec<(SvelteNode<'a>, V
         .collect()
 }
 
-/// `getLangValue`: the value of the first `lang` attribute, if it is only text.
+/// `getLangValue`: the value of the first `lang` attribute, if it's only text.
 fn lang_of(element: SvelteNode<'_>) -> Option<Vec<u8>> {
     let tag = element.child(Role::StartTag)?;
     let attribute = (tag.nodes(Role::Attributes))
@@ -97,14 +100,14 @@ fn lang_of(element: SvelteNode<'_>) -> Option<Vec<u8>> {
     Some(value)
 }
 
-/// What is between the start tag and the end tag of a script or a style sheet.
+/// The span between a script's or style sheet's start tag and end tag.
 fn content_of(element: SvelteNode<'_>) -> Option<Span> {
     let (start, end) = (element.child(Role::StartTag)?, element.child(Role::EndTag)?);
     Some(Span::new(start.span().end, end.span().start))
 }
 
-/// `getSvelteCompileWarnings`, up to `processIgnore`. `None`: the component does not compile, or there is no compiler. `Err`:
-/// what was thrown while it was asked.
+/// `getSvelteCompileWarnings`, up to `processIgnore`. `None` if the component doesn't compile or there's no compiler.
+/// `Err` holds what was thrown while asking.
 fn compile<'a>(
     file: &'a File<'a>,
     root: SvelteNode<'a>,
@@ -227,7 +230,7 @@ fn compile<'a>(
     }))
 }
 
-/// `isCustomElement`: `<svelte:options>` at the top level with a `tag` or a `customElement`.
+/// `isCustomElement`: a top-level `<svelte:options>` with a `tag` or a `customElement`.
 fn is_custom_element(root: SvelteNode<'_>) -> bool {
     root.nodes(Role::Body).any(|it| {
         it.tag() == SvelteTag::Element
@@ -242,9 +245,9 @@ fn is_custom_element(root: SvelteNode<'_>) -> bool {
     })
 }
 
-/// `processIgnore`: the ignores of `ignores` that ignore nothing that the compiler warns about. A warning is about the element
-/// it is in, or what is at the top level of the component or of a script, and is ignored by a comment before that or before an
-/// element or a block that it is in.
+/// `processIgnore`: the entries of `ignores` that ignore nothing the compiler warns about. A warning targets the
+/// element it's in, or a top-level node of the component or a script, and a comment before that node, or before an
+/// enclosing element or block, ignores it.
 fn unused<'i, 'a>(
     file: &'a File<'a>,
     root: SvelteNode<'a>,
@@ -273,7 +276,7 @@ fn unused<'i, 'a>(
             target = at.ignore_parent();
         }
     }
-    // A style sheet that is blanked is not compiled, so what it would be warned about is not known.
+    // A blanked style sheet isn't compiled, so its warnings aren't known.
     for style in &warned.stripped {
         use_first(style.span().start, &|it| {
             it.code.is_some_and(|code| CSS_WARN_CODES.contains(&code.0))
@@ -287,11 +290,11 @@ fn unused<'i, 'a>(
         .collect()
 }
 
-/// What a warning is about: `getWarningTargetNodeFromIndex`.
+/// A warning's target: `getWarningTargetNodeFromIndex`.
 #[derive(Copy, Clone)]
 enum Target<'a> {
     Node(SvelteNode<'a>),
-    /// A statement at the top level of a script, where it starts.
+    /// A top-level statement in a script, by its start.
     Statement(u32),
 }
 
@@ -303,7 +306,7 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// `getIgnoreParent`: the element or the block that an element or a block is in.
+    /// `getIgnoreParent`: the element or block that encloses an element or a block.
     fn ignore_parent(self) -> Option<Target<'a>> {
         let Target::Node(node) = self else {
             return None;
@@ -329,7 +332,7 @@ impl<'a> Target<'a> {
     }
 }
 
-/// `getWarningNode`: of where the warning starts, else of the middle of it, else of where it ends.
+/// `getWarningNode`: the node at the warning's start, otherwise at its middle, otherwise at its end.
 fn warned_node<'a>(
     file: &'a File<'a>,
     root: SvelteNode<'a>,
@@ -349,8 +352,8 @@ fn warned_node<'a>(
     target_at(file, root, end?)
 }
 
-/// `getWarningTargetNodeFromIndex`: from the innermost node at `index`, the first element or style sheet, or what is at the top
-/// level of the component or of a script.
+/// `getWarningTargetNodeFromIndex`: starting from the innermost node at `index`, the first element or style sheet, or
+/// top-level node of the component or a script.
 fn target_at<'a>(file: &'a File<'a>, root: SvelteNode<'a>, index: u32) -> Option<Target<'a>> {
     let contains = |span: Span| span.start <= index && index < span.end;
     let mut innermost = root;
@@ -366,7 +369,8 @@ fn target_at<'a>(file: &'a File<'a>, root: SvelteNode<'a>, index: u32) -> Option
     if innermost.tag() == SvelteTag::ScriptElement
         && let Some(view) = file.view()
     {
-        // A statement at the end of the scripts without a `;` has the one of the lowering, behind them: its parts are roots.
+        // A statement at the end of the scripts without a `;` gets the lowering's `;` after them, so its parts are
+        // roots.
         let top_level = |node: Node<'a>| {
             let mut node = node;
             while !matches!(node, Node::File(_)) && !matches!(node.parent(), Node::File(_)) {
@@ -395,11 +399,11 @@ fn target_at<'a>(file: &'a File<'a>, root: SvelteNode<'a>, index: u32) -> Option
     }
 }
 
-/// The tokens and the comments of a component as `extractLeadingComments` looks at them, in its places.
+/// A component's tokens and comments as `extractLeadingComments` sees them, in component positions.
 struct Leading {
-    /// Where each token ends that a comment before a node has to come after: no text, no HTML comment and no `(`.
+    /// The ends of the tokens that a comment before a node must come after: anything but text, HTML comments and `(`.
     ends: Vec<u32>,
-    /// Where each comment and each HTML comment starts and ends.
+    /// The start and end of each comment and HTML comment.
     comments: Vec<(u32, u32)>,
 }
 
@@ -426,7 +430,7 @@ impl Leading {
         Leading { ends, comments }
     }
 
-    /// Where the comments start that are before `start`, behind the last token before it.
+    /// The starts of the comments before `start`, after the last token before it.
     fn before(&self, start: u32) -> Vec<u32> {
         let after = self.ends.partition_point(|&end| end <= start);
         let from = after.checked_sub(1).and_then(|it| self.ends.get(it)).copied().unwrap_or(0);

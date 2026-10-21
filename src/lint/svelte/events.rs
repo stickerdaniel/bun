@@ -1,5 +1,5 @@
-/// `EVENT_NAMES` of eslint-plugin-svelte (`utils/events.ts`) that an attribute can have, sorted: those without `on:`, which
-/// are directives.
+/// eslint-plugin-svelte's `EVENT_NAMES` (`utils/events.ts`) that an attribute can have, sorted: the ones without `on:`,
+/// which are directives.
 pub(crate) const EVENT_NAMES: [&str; 214] = [
     "onabort",
     "onabortcapture",

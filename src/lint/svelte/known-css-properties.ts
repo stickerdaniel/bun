@@ -1,4 +1,4 @@
-// Writes `known_css_properties.rs`: the CSS properties that `svelte/no-unknown-style-directive-property` knows, from the
+// Writes `known_css_properties.rs`: the CSS properties `svelte/no-unknown-style-directive-property` knows, from the
 // `known-css-properties` package that eslint-plugin-svelte imports.
 //
 //   bun src/lint/svelte/known-css-properties.ts <node_modules with known-css-properties>

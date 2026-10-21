@@ -57,7 +57,8 @@ impl Rule for VarsOnTop {
         }
         let (parent, is_oxlint) = (statement.parent(), cx.language().is_oxlint);
         let is_on_top = match parent {
-            // Exported, it is checked in the body of what the export is in, which in a component is its script.
+            // An exported statement is checked in the body that contains the export, which in a component is its
+            // script.
             Node::File(file) if statement.is_exported() || ast_utils::is_program(parent) => {
                 is_var_on_top(statement, file.body(), true)
             }

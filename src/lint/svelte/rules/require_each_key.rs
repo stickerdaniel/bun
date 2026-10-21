@@ -42,7 +42,7 @@ impl Rule for RequireEachKey {
                 }
             }
         };
-        // To the end of the token after it: `}`, or the `:` of a type.
+        // Up to the end of the token after it: `}`, or a type's `:`.
         let text = cx.file().svelte().map_or(&[][..], |it| it.text());
         let rest = text.get(end as usize..).unwrap_or_default();
         let blank = rest.len() - strings::trim_js_whitespace_start(rest).len();

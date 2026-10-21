@@ -223,7 +223,7 @@ impl Rule for Strict {
     }
 
     fn finish(&self, cx: &mut Cx<'_, Self>) {
-        // In a component, a module, ESLint's `Program.body` has no directive.
+        // In a component, which is a module, ESLint's `Program.body` has no directive.
         if !ast_utils::is_program(Node::File(cx.file())) {
             return;
         }

@@ -38,8 +38,8 @@ impl Rule for NoInspect {
         (file.mentions("$inspect") && should_run(file, CONDITIONS)).then_some(())
     }
 
-    /// Each `Identifier` of ESLint's tree in the program: also both names of an import or an export without `as`. Not the value
-    /// of `{a}` in a component, which comes with its key.
+    /// Each `Identifier` in ESLint's tree in the program, including both names of an import or export without `as`. Not
+    /// the value of `{a}` in a component, which comes with its key.
     fn node<'a>(&self, node: Node<'a>, cx: &mut Cx<'a, Self>) {
         identifiers_of(node, |it| {
             if it.name != b"$inspect" {
@@ -55,8 +55,8 @@ impl Rule for NoInspect {
         });
     }
 
-    /// A type parameter of `generics`, which ESLint's tree has in the component, and `{a}`, whose key is an `Identifier` with the
-    /// range of the value, which the program has once: as the value. ESLint visits the key first.
+    /// A `generics` type parameter, which ESLint's tree has in the component, and `{a}`, whose key is an `Identifier`
+    /// with the value's range, which the program has only once, as the value. ESLint visits the key first.
     fn svelte_node<'a>(&self, node: SvelteNode<'a>, cx: &mut Cx<'a, Self>) {
         if node.tag() == SvelteTag::ShorthandAttribute {
             let Some(value) = node.code(Role::Key).and_then(|it| it.node()) else {

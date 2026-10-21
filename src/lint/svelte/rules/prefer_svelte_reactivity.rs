@@ -87,14 +87,14 @@ impl Rule for PreferSvelteReactivity {
         (mentions && should_run(file, CONDITIONS)).then_some(())
     }
 
-    /// Upstream's listener of `Program:exit`.
+    /// Upstream's `Program:exit` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         let exported = exported(file);
         let tracker = ReferenceTracker::new(file);
-        // Upstream asks the one tracker of the file, whose stack its generators share. Once an instance is found to be
-        // mutable, the variables that lead to the call stay on it, and are not followed until the walk of a global pops them:
-        // a second `new Map()` assigned to the same variable is not mutable.
+        // Upstream queries the file's single tracker, whose stack its generators share. Once an instance is found to be
+        // mutable, the variables leading to the call stay on the stack and aren't followed until a global's walk pops
+        // them, so a second `new Map()` assigned to the same variable isn't mutable.
         tracker.for_each_global_reference(&CLASSES, &mut |found, stack| {
             let (Some(e), Some(&class)) = (found.expr(), found.path.first()) else {
                 return;
@@ -117,7 +117,8 @@ impl Rule for PreferSvelteReactivity {
     }
 }
 
-/// `isURLMutable`: a part of it is assigned. It goes through all that it finds, and leaves no variable.
+/// `isURLMutable`: true if a part of it is assigned. It goes through everything it finds, and leaves no variable on the
+/// stack.
 fn is_url_mutable<'a>(tracker: &ReferenceTracker<'a>, e: Expr<'a>, stack: &SharedStack<'a>) -> bool {
     let found = tracker.iterate_property_references_on(e, &URL_PARTS, stack);
     found.iter().filter(|it| it.kind == ReferenceKind::Read).any(|it| {
@@ -128,8 +129,8 @@ fn is_url_mutable<'a>(tracker: &ReferenceTracker<'a>, e: Expr<'a>, stack: &Share
     })
 }
 
-/// Where `ExportNamedDeclaration` and `ExportDefaultDeclaration` of a `.svelte.js` or `.svelte.ts` file find what is exported:
-/// the declaration, or the nodes of the definitions of the variable that is exported by name.
+/// Where a `.svelte.js` or `.svelte.ts` file's `ExportNamedDeclaration` and `ExportDefaultDeclaration` find the
+/// exported value: the declaration, or the definition nodes of a variable exported by name.
 fn exported<'a>(file: &'a File<'a>) -> Vec<Span> {
     let path = file.path();
     if !(path.ends_with(b".svelte.js") || path.ends_with(b".svelte.ts")) {

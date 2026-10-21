@@ -29,7 +29,8 @@ const TASKS: TraceMap<'static, ()> = TraceMap::new(&[
     ("queueMicrotask", TraceMap::EMPTY.call(())),
 ]);
 
-/// `isFunctionCall`: `e` is an identifier in a call whose callee is an identifier of the same name, as the callee or not.
+/// `isFunctionCall`: true if `e` is an identifier inside a call whose callee is an identifier with the same name,
+/// whether or not `e` is the callee.
 fn is_function_call(e: Expr<'_>) -> bool {
     let Some(name) = e.as_ident() else {
         return false;
@@ -37,7 +38,8 @@ fn is_function_call(e: Expr<'_>) -> bool {
     matches!(e.parent(), Node::Expr(parent) if parent.as_call().is_some_and(|it| it.callee().as_ident() == Some(name)))
 }
 
-/// `isNodeForAssign`: the parent of `e`, the identifier `x`, is `x = ..`, or it is a member of `x` that `x.. = ..` assigns to.
+/// `isNodeForAssign`: true if the parent of `e`, the identifier `x`, is `x = ..`, or a member of `x` that `x.. = ..`
+/// assigns to.
 fn is_node_for_assign<'a>(e: Expr<'a>, name: Name<'a>) -> bool {
     let Node::Expr(parent) = e.parent() else {
         return false;
@@ -56,7 +58,7 @@ fn is_node_for_assign<'a>(e: Expr<'a>, name: Name<'a>) -> bool {
     })
 }
 
-/// `isPromiseThenOrCatchBody`: an arrow function that is given to `.then(..)` or `.catch(..)`.
+/// `isPromiseThenOrCatchBody`: an arrow function passed to `.then(..)` or `.catch(..)`.
 fn is_then_or_catch_body(node: Node<'_>) -> bool {
     let Node::Expr(e) = node else {
         return false;
@@ -78,7 +80,8 @@ fn is_then_or_catch_body(node: Node<'_>) -> bool {
     property.is_some_and(|it| it.is_any(&["then", "catch"]))
 }
 
-/// `isInsideOfFunction`: `node` is in an `async` function declaration, or in an `async` function that a declarator has.
+/// `isInsideOfFunction`: true if `node` is in an `async` function declaration, or in an `async` function that a
+/// declarator initializes.
 fn is_inside_of_async_function(node: Node<'_>) -> bool {
     node.ancestors().any(|it| match it {
         Node::Func(func) => func.kind() == FnKind::Decl && func.is_async(),
@@ -90,7 +93,7 @@ fn is_inside_of_async_function(node: Node<'_>) -> bool {
     })
 }
 
-/// `getFunctionDeclarationNode`: the function that `e` names, a declaration or what a declarator has.
+/// `getFunctionDeclarationNode`: the function `e` names, a declaration or a declarator's initializer.
 fn function_of(e: Expr<'_>) -> Option<Func<'_>> {
     find_variable(e)?.definitions().find_map(|definition| match (definition.kind(), definition.node()?) {
         (DefinitionKind::Declared(DeclarationKind::FunctionName), DefNode::Program(Node::Func(func))) => {
@@ -105,18 +108,19 @@ fn function_of(e: Expr<'_>) -> Option<Func<'_>> {
 
 /// What `doLint` keeps for one `$:` statement.
 struct Lint<'a, 'r> {
-    /// Where the identifiers are that refer to a variable of the top level and are no function calls, sorted.
+    /// The positions of the identifiers that reference a top-level variable and aren't function calls, sorted.
     references: &'r [u32],
-    /// The names of those that the `$:` statement has.
+    /// The names of the ones in the `$:` statement.
     names: Vec<Name<'a>>,
-    /// The calls of `tick`, `setTimeout`, `setInterval` and `queueMicrotask`.
+    /// The calls to `tick`, `setTimeout`, `setInterval` and `queueMicrotask`.
     tasks: &'r [Span],
     processed: Vec<Func<'a>>,
-    /// What is reported: an assignment, or a call of the function that has one, and the name.
+    /// What's reported: an assignment, or a call to the function that contains one, and the name.
     found: Vec<(Span, Option<Name<'a>>)>,
 }
 
-/// `verifyInternal` of one body: its microtask so far, and the nodes on leaving which it is the same again.
+/// `verifyInternal` state for one body: whether it's still in the same microtask, and the nodes after which it's back
+/// in the same microtask.
 struct Walk<'a> {
     is_same_microtask: bool,
     different: Vec<Node<'a>>,
@@ -222,7 +226,7 @@ impl Rule for InfiniteReactiveLoop {
         (file.svelte().is_some() && should_run(file, WITHOUT_RUNES)).then_some(())
     }
 
-    /// Upstream's listener of `SvelteReactiveStatement`.
+    /// Upstream's `SvelteReactiveStatement` listener.
     fn finish<'a>(&self, cx: &mut Cx<'a, Self>) {
         let file = cx.file();
         let mut reactive = reactive_statements(file).peekable();
@@ -239,7 +243,7 @@ impl Rule for InfiniteReactiveLoop {
         let mut references: Vec<(u32, Name<'a>)> = Vec::new();
         for variable in file.svelte_variables_of(file.top_level_scope()) {
             for reference in variable.references() {
-                // What svelte-eslint-parser adds for a prop is a copy of the identifier, which no node of the tree is.
+                // What svelte-eslint-parser adds for a prop is a copy of the identifier, which isn't a tree node.
                 if reference.origin() == Origin::Prop || reference.expr().is_some_and(is_function_call) {
                     continue;
                 }

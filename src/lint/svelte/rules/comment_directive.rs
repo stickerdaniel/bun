@@ -34,15 +34,15 @@ static BLOCK: LazyLock<Regex> =
 static LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::literal(r"/^\s*(eslint-disable(?:-next)?-line)(?:\s+|$)/"));
 static RULES: LazyLock<Regex> = LazyLock::new(|| Regex::literal(r"/([^\s,]+)[\s,]*/g"));
-/// What `stripDirectiveComment` cuts off at.
+/// Where `stripDirectiveComment` cuts the comment off.
 static JUSTIFICATION: LazyLock<Regex> = LazyLock::new(|| Regex::literal(r"/\s-{2,}\s/u"));
 
 pub struct Directives<'a> {
     shared: &'a Shared,
-    /// Of `shared`.
+    /// The index in `shared`.
     at: usize,
     component: &'a Component,
-    /// By the node that each is of, in the order in which it has them.
+    /// Keyed by the node each one belongs to, in the node's order.
     found: Vec<(SvelteId, Directive)>,
 }
 
@@ -52,21 +52,21 @@ enum Directive {
     EnableBlock(Loc, Rules, Loc),
 }
 
-/// A directive comment, as `parse` has it: its kind, and each rule that it names.
+/// A directive comment as `parse` returns it: its kind, and each rule it names.
 struct Parsed<'t> {
     kind: &'t [u8],
     rules: Vec<Named<'t>>,
 }
 
-/// A rule that a directive names, and where upstream has the name.
+/// A rule a directive names, and where upstream places the name.
 struct Named<'t> {
     at: Span,
-    /// The end is so many UTF-16 code units into the character at the end of `at`: the middle of a surrogate pair.
+    /// How many UTF-16 code units into the character at the end of `at` the end falls: the middle of a surrogate pair.
     into_last: u32,
     id: &'t [u8],
 }
 
-/// `parse(pattern, comment)`, of the text of an HTML comment that starts at `start`.
+/// `parse(pattern, comment)` for the text of an HTML comment that starts at `start`.
 fn parse<'t>(pattern: &Regex, comment: &'t [u8], start: u32) -> Option<Parsed<'t>> {
     let value = html_comment_value(comment)?;
     let text = match JUSTIFICATION.find(value) {
@@ -76,8 +76,8 @@ fn parse<'t>(pattern: &Regex, comment: &'t [u8], start: u32) -> Option<Parsed<'t
     let found = pattern.exec_at(text, 0)?;
     let kind = found.get(1)?.as_bytes();
     let value_start = start + 4;
-    // Each name is where the last one, or the directive, ends: past the separators that follow it, not past those that
-    // precede the first name. It is as long as the name in UTF-16 code units, from there.
+    // Each name starts where the previous one, or the directive, ends: past the separators that follow it, but not past
+    // those before the first name. From there it's as long as the name in UTF-16 code units.
     let mut at = found.end();
     let mut rules = Vec::new();
     while let Some(rule) = RULES.exec_at(text, at) {
@@ -96,7 +96,7 @@ fn parse<'t>(pattern: &Regex, comment: &'t [u8], start: u32) -> Option<Parsed<'t
 }
 
 impl CommentDirective {
-    /// Reports `message` about the directive of `kind` at the rule that it names.
+    /// Reports `message` about the directive of `kind` at the rule it names.
     fn report_rule<'a>(
         &self,
         name: &Named<'a>,
@@ -205,7 +205,8 @@ impl Rule for CommentDirective {
 
     fn start<'a>(&self, file: &'a File<'a>) -> Option<Directives<'a>> {
         let (shared, component) = (file.svelte_shared()?, file.svelte()?);
-        // Whatever name the configuration gives the rule: its messages under another name stay where their directive is used.
+        // Whatever name the config gives the rule, its messages under another name stay wherever their directive is
+        // used.
         let at = shared.new_comment_directives(b"svelte/comment-directive", self.report_unused);
         Some(Directives {
             shared,
@@ -237,7 +238,7 @@ impl Rule for CommentDirective {
 
     fn finish(&self, cx: &mut Cx<'_, Self>) {
         let state = &mut cx.state;
-        // In the order of ESLint's traversal.
+        // In ESLint's traversal order.
         bun_lint::utils::sort::sort_by_key(&mut state.found, |it| it.0);
         let found = std::mem::take(&mut state.found);
         state.shared.comment_directives(state.at, |directives| {
