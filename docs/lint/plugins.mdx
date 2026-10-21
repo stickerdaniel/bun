@@ -242,7 +242,9 @@ The installed `eslint` runs the rest on the same component, and the reports are 
 
 If `eslint` runs one of these rules on a component, it runs all other plugins' rules there too, because ESLint sets up every rule before it runs any.
 
-The whole component goes to `eslint` if `svelte-eslint-parser` or Svelte would read it differently from Bun: with a `language`, a `compilerOptions.runes` that's a function, a `<template LANG="pug">` whose attribute isn't in lower case, or `generics` that typescript-eslint reads differently. So does a component with another plugin's `processor`, even one the config names `svelte/svelte`. A fix that turns a component into one of those hands it over too. Without `eslint`, such a component is skipped and named in a warning.
+The whole component goes to `eslint` if `svelte-eslint-parser` or Svelte would read it differently from Bun: with a `language`, a `compilerOptions.runes` that's a function, a `<template LANG="pug">` whose attribute isn't in lower case, or `generics` that typescript-eslint reads differently. A fix that turns a component into one of those hands it over too. Without `eslint`, such a component is skipped and named in a warning.
+
+Another plugin's `processor` runs on a component as on any other file, even if the config names it `svelte/svelte`. See [Processors](#processors). `eslint` lints a block that holds the component, with all its rules. A block with a file name of its own gets the config for that name, so Bun may lint it natively.
 
 ## Processors
 
