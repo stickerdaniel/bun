@@ -1,11 +1,12 @@
 //! The context passed to a rule's listeners along with the node: the file, the rule's state, and the reporting API.
 
+use crate::ast::identifiers::Identifier;
 use crate::ast::{File, Ident, Name, Node, Packed};
 use crate::fix::{Fix, Fixer, IntoFix, SuggestionKind};
 use crate::oxlint_help::{self, Edits, Found, Help, Part};
 use crate::oxlint_messages;
 use crate::rule::{Message, Meta, Plugin, Rule, When};
-use crate::span::{Position, Span, Spanned};
+use crate::span::{Domain, Position, Span, Spanned};
 use smallvec::SmallVec;
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -34,12 +35,22 @@ pub struct Diagnostic {
     /// True if ESLint was given a position instead of a range, so it reports no `endLine` or `endColumn`.
     pub has_no_end: bool,
     pub when: When,
+    /// Of the node that ESLint's listener was called with: how many of its ancestors have its range, which it enters before it.
+    /// `None`: not known.
+    pub nesting: Option<u8>,
+    /// Of that node: how many children of its parent that ESLint visits before it have its range, as the key of `{a}` for the
+    /// value.
+    pub twin: u8,
+    /// What the listener that reported it was called with. Only the merge with what another linter reports reads it.
+    pub listener: Listener,
     pub details: Option<Box<Details>>,
     /// oxlint's extra texts (help, label, note), unless `details` already has them. The ones with placeholders are
     /// filled in and written to `details` once the report is complete.
     pub constant_help: Option<Help>,
     pub fix: Option<Fix>,
     pub suggestions: Vec<Suggestion>,
+    /// What text `span`, the fix, the suggestions and the labels are in.
+    pub domain: Domain,
 }
 
 /// Fields that few diagnostics need: what an oxlint diagnostic has besides its message and position (an empty text
@@ -56,6 +67,10 @@ pub struct Details {
     pub(crate) claim: Option<Claim>,
     /// [`Report::listened_on`]
     pub listened_on: Option<Span>,
+    /// [`Report::by_selector`]
+    pub selector: Option<&'static str>,
+    /// [`Report::listened_as`]
+    pub listener_key: Option<Box<[u8]>>,
     /// The label at the reported position.
     pub first_label: Cow<'static, str>,
     /// The other labeled spans, each with its text.
@@ -73,6 +88,50 @@ impl Details {
     /// Adds another labeled span.
     pub fn push(&mut self, at: impl Spanned, text: impl Into<Cow<'static, str>>) {
         self.labels.push((at.span(), text.into()));
+    }
+}
+
+/// What ESLint calls the listener with that a report stands for, and when: where its traversal is when the report is made. The
+/// linter sets it as it calls a listener (the node of `On`, `enter`, `exit`, `svelte_node`), the steps of a code path as a rule
+/// goes through them, and [`Report::listened_on`]. What another linter reports at one place is put among these by it
+/// ([`runner::listener_key`](crate::runner::listener_key)).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listener {
+    pub(crate) node: Listened,
+    pub(crate) phase: Phase,
+}
+
+/// The node that a listener is called with.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Listened {
+    /// In `finish`, or with what is no node: a symbol, a literal.
+    #[default]
+    Unknown,
+    /// The ESTree node that ESLint has where this node of the program is, a function for a `Func`.
+    Node(Packed),
+    /// A node of the ESTree that the node of the program is made of: [`EsNode`](crate::selector::EsNode).
+    Es(crate::estree::PackedVNode),
+    /// The `Identifier` of that ESTree that an [`Identifier`](crate::ast::identifiers::Identifier) is: of the node, its range,
+    /// and how many before it have that range.
+    Identifier(Packed, Span, u8),
+    Svelte(crate::ast::svelte::SvelteId),
+}
+
+/// When a listener is called.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// As the report says: [`Diagnostic::when`].
+    #[default]
+    AsReported,
+    Entering,
+    Leaving,
+    /// A listener of an event of a code path, which has no selector: when ESLint emits it.
+    Event(When),
+}
+
+impl Listener {
+    pub(crate) const fn new(node: Listened, phase: Phase) -> Listener {
+        Listener { node, phase }
     }
 }
 
@@ -104,6 +163,11 @@ pub(crate) struct Sink {
     pub(crate) thrown: RefCell<Option<Thrown>>,
     /// [`File::jest_calls_in_oxlint_order`]
     pub(crate) jest_calls_in_oxlint_order: OnceCell<Box<[(Span, u32)]>>,
+    /// The listener that is being called: what a report gets as its [`Diagnostic::listener`].
+    pub(crate) listening: Cell<Listener>,
+    /// Whether the runner notes [`Sink::listening`] for each listener that it calls: only where what is reported is merged
+    /// with what another linter reports, or with what was reported before.
+    pub(crate) notes_listeners: Cell<bool>,
     /// True if a rule has requested [`File::modules`], so the file may be linted again.
     pub(crate) has_requested_modules: Cell<bool>,
     /// The rules of the [pairs](crate::rule_set::Pairs) active on the file. Each entry is the rule's [`CxBase::rule`],
@@ -124,6 +188,15 @@ pub struct Claim {
 }
 
 impl Claim {
+    /// The same claim with its node at other places: those in the file that the linted text was made of.
+    pub fn moved(self, place: impl Fn(u32) -> u32) -> Claim {
+        Claim {
+            start: place(self.start),
+            end: place(self.end),
+            ..self
+        }
+    }
+
     /// The claim that the type-aware rule's report has for the same node.
     pub(crate) fn with_types(self) -> Claim {
         Claim {
@@ -169,6 +242,8 @@ pub(crate) struct Thrown {
     pub(crate) rule: u16,
     /// `None` if it's thrown before ESLint reaches any node, outside the rule's code.
     pub(crate) at: Option<u32>,
+    /// While ESLint makes the rule (`create`): see [`Cx::throw_on_creation`].
+    pub(crate) on_creation: bool,
     /// `error.name`
     pub(crate) name: &'static str,
     /// `error.message`
@@ -217,7 +292,13 @@ impl<'a, R: Rule> Cx<'a, R> {
     /// ```
     #[inline]
     pub fn report(&self, at: impl Spanned, message: Message) -> Report<'a> {
-        self.base.report(at.span(), at.packed_node(), message)
+        let mut report = self
+            .base
+            .report(at.span(), at.packed_node(), at.domain(), message);
+        if let Some(diagnostic) = &mut report.diagnostic {
+            diagnostic.nesting = at.nesting();
+        }
+        report
     }
 
     /// Does what `throw new Error(message)` does in a JavaScript rule. It's for a rule that can't do its job, for
@@ -257,9 +338,27 @@ impl<'a, R: Rule> Cx<'a, R> {
         *self.base.file.sink.thrown.borrow_mut() = Some(Thrown {
             rule: self.base.rule,
             at: None,
+            on_creation: false,
             name: "Error",
             message: error.message().to_vec(),
         });
+    }
+
+    /// Does what `throw new Error(message)` does in `create` of a JavaScript rule, which ESLint calls before it comes to a node:
+    /// with an ESLint config the run ends with `Error while loading rule '<id>': message`. A rule whose `start` finds such a
+    /// problem keeps it in its state and calls this from its first listener or `finish`.
+    #[cold]
+    pub fn throw_on_creation(&self, message: impl Into<Vec<u8>>) {
+        let mut thrown = self.base.file.sink.thrown.borrow_mut();
+        if thrown.as_ref().is_none_or(|it| !it.on_creation) {
+            *thrown = Some(Thrown {
+                rule: self.base.rule,
+                at: None,
+                on_creation: true,
+                name: "Error",
+                message: message.into(),
+            });
+        }
     }
 
     /// True if [`Cx::throw_for_selector`] has been called for this file, so none of its findings are reported.
@@ -291,7 +390,13 @@ impl<'a, R: Rule> Cx<'a, R> {
 impl<'a> CxBase<'a> {
     #[cold]
     #[inline(never)]
-    fn report(&self, span: Span, node: Option<Packed>, message: Message) -> Report<'a> {
+    fn report(
+        &self,
+        span: Span,
+        node: Option<Packed>,
+        domain: Domain,
+        message: Message,
+    ) -> Report<'a> {
         let (language, sink) = (self.file.language(), &self.file.sink);
         // The `bun:test` rules use oxlint's texts whatever the configuration.
         let has_help =
@@ -325,10 +430,14 @@ impl<'a> CxBase<'a> {
             has_explicit_node: false,
             has_no_end: false,
             when: self.meta.reports,
+            nesting: None,
+            twin: 0,
+            listener: sink.listening.get(),
             details: None,
             constant_help: help,
             fix: None,
             suggestions: Vec::new(),
+            domain,
         };
         Report {
             file: self.file,
@@ -369,6 +478,7 @@ impl<'a> CxBase<'a> {
             *thrown = Some(Thrown {
                 rule,
                 at,
+                on_creation: false,
                 name,
                 message,
             });
@@ -378,7 +488,7 @@ impl<'a> CxBase<'a> {
     #[cold]
     #[inline(never)]
     fn report_at(&self, offset: u32, message: Message) -> Report<'a> {
-        let mut report = self.report(Span::empty(offset), None, message);
+        let mut report = self.report(Span::empty(offset), None, Domain::Linted, message);
         if let Some(diagnostic) = &mut report.diagnostic {
             diagnostic.has_no_end = true;
         }
@@ -414,6 +524,14 @@ impl<'a> Report<'a> {
         if self.reads_data {
             self.data.push((name, value));
         }
+    }
+
+    /// Reports only where it starts: ESLint's `loc` is a `{ line, column }` and not a range.
+    pub fn without_end(mut self) -> Self {
+        if let Some(diagnostic) = &mut self.diagnostic {
+            diagnostic.has_no_end = true;
+        }
+        self
     }
 
     /// Reports `start` as the start, for the rare rule whose `loc.start` is a line and column that aren't in the text.
@@ -476,6 +594,84 @@ impl<'a> Report<'a> {
         if let Some(diagnostic) = &mut self.diagnostic {
             diagnostic.node = node.packed_node();
             diagnostic.has_explicit_node = true;
+            diagnostic.nesting = node.nesting();
+            match (node.packed_node(), node.svelte_id()) {
+                (Some(node), _) => diagnostic.listener.node = Listened::Node(node),
+                (None, Some(id)) => diagnostic.listener.node = Listened::Svelte(id),
+                (None, None) => {}
+            }
+        }
+        self
+    }
+
+    /// The original reports this from its listener of the type of `node`, on leaving it if `on_exit`, where this rule listens to
+    /// another node. Only where it is among what another linter reports depends on it: the order of what this rule reports
+    /// stays.
+    pub fn listened_by(mut self, node: impl Spanned, on_exit: bool) -> Self {
+        if let Some(diagnostic) = &mut self.diagnostic
+            && let Some(node) = node.packed_node()
+        {
+            let phase = match on_exit {
+                true => Phase::Leaving,
+                false => Phase::Entering,
+            };
+            diagnostic.listener = Listener::new(Listened::Node(node), phase);
+        }
+        self
+    }
+
+    /// The original reports this from its listener of `key`, a selector of esquery, which ESLint calls with `node`. Only where
+    /// it is among what another linter reports depends on it.
+    pub fn listened_as(mut self, node: crate::selector::EsNode<'_>, key: &[u8]) -> Self {
+        if let Some(diagnostic) = &mut self.diagnostic {
+            let phase = match key.ends_with(b":exit") {
+                true => Phase::Leaving,
+                false => Phase::Entering,
+            };
+            diagnostic.listener = Listener::new(Listened::Es(node.packed()), phase);
+            diagnostic.twin = node.twin();
+        }
+        if let Some(details) = self.details() {
+            details.listener_key = Some(key.into());
+        }
+        self
+    }
+
+    /// [`Report::listened_as`] with the node of ESLint's tree that is `identifier`, which is only looked for where reports at
+    /// one place are put in order or merged.
+    pub fn listened_as_identifier(mut self, identifier: Identifier<'_>, key: &[u8]) -> Self {
+        if let Some(diagnostic) = &mut self.diagnostic {
+            let phase = match key.ends_with(b":exit") {
+                true => Phase::Leaving,
+                false => Phase::Entering,
+            };
+            let node = identifier.node.packed();
+            let listened = Listened::Identifier(node, identifier.span, identifier.twin);
+            diagnostic.listener = Listener::new(listened, phase);
+        }
+        if self.file.sink.notes_listeners.get()
+            && let Some(details) = self.details()
+        {
+            details.listener_key = Some(key.into());
+        }
+        self
+    }
+
+    /// The original reports this from its listener of `key`, which ESLint calls with `node`: a node of its tree of a component
+    /// that is neither of the program nor of [`crate::ast::svelte`], as the name of a type parameter of `generics`. Only where
+    /// it is among what another linter reports depends on it.
+    pub fn listened_in_component(mut self, node: impl Spanned, key: &[u8]) -> Self {
+        if let Some(diagnostic) = &mut self.diagnostic {
+            let phase = match key.ends_with(b":exit") {
+                true => Phase::Leaving,
+                false => Phase::Entering,
+            };
+            diagnostic.listener = Listener::new(Listened::Unknown, phase);
+            diagnostic.nesting = node.nesting();
+        }
+        if let Some(details) = self.details() {
+            details.listened_on = Some(node.span());
+            details.listener_key = Some(key.into());
         }
         self
     }
@@ -526,11 +722,25 @@ impl<'a> Report<'a> {
         self
     }
 
-    /// The original rule listens with a selector that's more specific than a node kind. For a given node, ESLint calls
-    /// such a listener after the ones for the bare kind, regardless of rule order.
-    pub fn by_selector(mut self) -> Self {
+    /// The original reports this when the code path of the program ends, which ESLint has after every listener of
+    /// `Program:exit`.
+    pub fn after_the_end(mut self) -> Self {
         if let Some(diagnostic) = &mut self.diagnostic {
-            diagnostic.when = When::EnteringBySelector;
+            diagnostic.when = When::AfterTheEnd;
+        }
+        self
+    }
+
+    /// The original rule reports this on entering a node, from a listener of `selector`, upstream's listener key, which
+    /// is more specific than a node kind. For a given node, ESLint calls the listeners with less specific selectors
+    /// first, by esquery's `attributeCount`, then its `identifierCount`, then by their text, regardless of rule order:
+    /// `*` before a kind, a kind before `Parent > Kind`, and that before `Kind[attribute]`.
+    pub fn by_selector(mut self, selector: &'static str) -> Self {
+        if let Some(diagnostic) = &mut self.diagnostic {
+            diagnostic.when = When::Entering;
+        }
+        if let Some(details) = self.details() {
+            details.selector = Some(selector);
         }
         self
     }
@@ -692,11 +902,15 @@ impl<'a> Report<'a> {
     /// [`IntoFix::into_fix`], plus the help that oxlint derives from the fix.
     #[inline(never)]
     fn merged<F: IntoFix>(&mut self, fix: F) -> Option<Fix> {
+        let domain = self
+            .diagnostic
+            .as_ref()
+            .map_or(Domain::Linted, |it| it.domain);
         if !self.derives_help_from_fix() {
-            return fix.into_fix(self.file);
+            return fix.into_fix(self.file, domain);
         }
         self.set_help_from_fix(fix.first_fix(), Edits::First);
-        let fix = fix.into_fix(self.file);
+        let fix = fix.into_fix(self.file, domain);
         self.set_help_from_fix(fix.as_ref(), Edits::All);
         fix
     }
@@ -722,7 +936,14 @@ impl<'a> Report<'a> {
             let end = characters.nth(256).map_or(text.len(), |it| it.0);
             [text.get(..end).unwrap_or(text), b"..."].concat()
         };
-        let (before, after) = (truncated(self.file.slice(fix.span)), truncated(&fix.text));
+        let domain = self
+            .diagnostic
+            .as_ref()
+            .map_or(Domain::Linted, |it| it.domain);
+        let (before, after) = (
+            truncated(self.file.slice_in(domain, fix.span)),
+            truncated(&fix.text),
+        );
         let help = match (fix.span.is_empty(), fix.text.is_empty()) {
             (true, _) => [b"Insert `", &after[..], b"`"].concat(),
             (false, true) if removes => [b"Remove `", &before[..], b"`."].concat(),

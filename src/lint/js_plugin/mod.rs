@@ -16,7 +16,11 @@
 //! So a file where no rule returns a listener only costs its text. This side keeps no per-realm state: a realm that's
 //! missing a plugin, a rule's options or a selector's number asks for it.
 //!
-//! All offsets the program sees are UTF-16 code units and don't count the byte order mark.
+//! All offsets the program sees are UTF-16 code units and don't count the byte order mark (`units.rs`).
+//!
+//! The program of a component of Svelte is not what rules see: they see the tree of svelte-eslint-parser, with the text and the
+//! places of the component, which `crate::estree` makes of the program and the component together, and its scopes
+//! (`scopes.rs`).
 
 mod ast;
 mod calls;
@@ -31,10 +35,12 @@ mod reports;
 mod rules;
 mod schema;
 mod scopes;
+mod svelte;
 mod tokens;
+mod units;
 pub(crate) mod wire;
 
-pub use engine::{Demand, Engine, HEAVY, Serve, Vm, Work};
+pub use engine::{Demand, Engine, HEAVY, Lanes, Serve, Vm, Work};
 pub use eslint::{Configuration, EslintFailure, Linted, Text};
 pub use host::{Failure, Host, Loading, ParseAgain, Report, Suggested, ThrownAt};
 pub use prettier::Unformatted;
