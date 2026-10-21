@@ -249,8 +249,9 @@ fn needs(target: &Target, typed_by_comments: &FxHashSet<&[u8]>) -> Needs {
     let Status::Matched(config) = &target.status else {
         return Needs::Nothing;
     };
-    // On a component that is linted here ESLint runs only the rules that only it runs. It is asked for a program of
-    // TypeScript only for those that read types. The other rules of JavaScript plugins run in an engine here.
+    // On a component that is linted here ESLint runs only the rules that only it runs, with every other rule of a JavaScript
+    // plugin beside them. It is asked for a program of TypeScript only for those that read types. Where it runs none, the
+    // rules of JavaScript plugins run in an engine here.
     let is_component = crate::svelte::is_native(&target.path, config);
     let residual = match is_component {
         true => crate::svelte::Residual::of(config),

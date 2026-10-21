@@ -99,7 +99,8 @@ impl Shared {
 }
 
 /// The rules that are on for components, or that a comment of one turns on, and that only ESLint runs on them: those of
-/// JavaScript plugins, and those here that need types, which the program of a component does not have.
+/// JavaScript plugins, and those here that need types, which the program of a component does not have. Where it runs one of
+/// them on a component, it runs every rule of a JavaScript plugin there: it makes all rules before it calls a listener.
 pub(crate) struct Residual {
     /// Their names, sorted.
     names: Vec<Box<[u8]>>,
@@ -109,9 +110,16 @@ pub(crate) struct Residual {
 
 impl Residual {
     /// Of the components that `config` is for, if it has such rules. The rules of eslint-plugin-svelte that are
-    /// [here](native_for) are not among them.
+    /// [here](native_for) are not among them, and those that [run in the host](runs_in_host) only beside another one.
     pub(crate) fn of(config: &ResolvedConfig) -> Option<Residual> {
-        Residual::with(config, true)
+        let of = Residual::with(config, true)?;
+        Some(Residual::with_hosted(Some(&of), config))
+    }
+
+    /// `of`, with the rules that [run in the host](runs_in_host) on the components of `config`: where ESLint runs a rule on a
+    /// component, it runs all of them.
+    pub(crate) fn with_hosted(of: Option<&Residual>, config: &ResolvedConfig) -> Residual {
+        Residual::and(of, config, hosted_in(config).map(|it| &it.configured.rule))
     }
 
     /// Of the `.svelte.js` and `.svelte.ts` files that `config` is for: the rules of JavaScript plugins, which are given what
@@ -282,16 +290,22 @@ fn name_in_svelte_plugin<'r>(
 
 /// Whether `rule`, a rule of a JavaScript plugin, runs on the components that are linted here in the plugin host here, on the tree
 /// of svelte-eslint-parser that `bun_lint::estree` makes of the component and its program: one that is not of eslint-plugin-svelte,
-/// which reads what only svelte-eslint-parser has. One that a comment of a component configures ([`Context::hosted_rules`]), or
-/// that asks for parser services on it ([`NeedsServices`]), ESLint runs on that component all the same.
+/// which reads what only svelte-eslint-parser has. That is only where ESLint runs no rule on the component: where it runs one
+/// ([`Context::residual_of_component`]), or where one in the host asks for parser services ([`NeedsServices`]), ESLint runs all
+/// of them on that component.
 fn runs_in_host(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> bool {
     name_in_svelte_plugin(config, rule).is_none()
 }
 
+/// The rules that are on for the components of `config` and [run in the host](runs_in_host), in its order.
+fn hosted_in(config: &ResolvedConfig) -> impl Iterator<Item = &ConfiguredJsRule> {
+    (config.js_rules.iter())
+        .filter(|it| it.severity != Severity::Off && runs_in_host(config, &it.configured.rule))
+}
+
 /// Whether a rule that is on for the components of `config` [runs in the host](runs_in_host).
 pub(crate) fn has_hosted_rules(config: &ResolvedConfig) -> bool {
-    (config.js_rules.iter())
-        .any(|it| it.severity != Severity::Off && runs_in_host(config, &it.configured.rule))
+    hosted_in(config).next().is_some()
 }
 
 /// The rule here that answers for `rule` on the components that are linted here, if `rule` is a rule of eslint-plugin-svelte
@@ -648,8 +662,10 @@ fn without_version(name: &[u8]) -> &[u8] {
 }
 
 impl Context<'_, '_> {
-    /// The residual of the component `text` at `path`, including rules whose typed program was refused and host rules
-    /// that need ESLint for their types or inline configuration.
+    /// The residual of the component `text` at `path`, with the rules whose typed program was refused and those that a comment
+    /// of `text` turns on. Where it has any, or where a comment configures a rule in the host, with options or a severity of its
+    /// own, ESLint runs every rule that would [run in the host](runs_in_host) too. Nothing that another file has shown about a
+    /// rule counts here, so the route of a component does not depend on the order of the files.
     pub(crate) fn residual_of_component(
         &self,
         config: &Arc<ResolvedConfig>,
@@ -662,76 +678,39 @@ impl Context<'_, '_> {
             Some(TypedOutcome::Refused) => Residual::with_typed(of, config),
             _ => of,
         };
-        let (_, moved) = self.hosted_rules(config, text);
-        if moved.is_empty() {
-            return of;
+        match of {
+            Some(of) if hosted_in(config).all(|it| of.has(&it.configured.rule.id)) => Some(of),
+            None if !self.configures_hosted_rules(config, text) => None,
+            of => Some(Arc::new(Residual::with_hosted(of.as_deref(), config))),
         }
-        Some(Arc::new(Residual::and(of.as_deref(), config, &moved)))
     }
 
-    /// The rules of the component `text` with `config` that [run in the host](runs_in_host), and those that would and that
-    /// ESLint runs on it instead: that a comment of `text` configures, with options or a severity of its own. Nothing that
-    /// another file has shown about a rule counts here, so the route of a component does not depend on the order of the files.
-    pub(crate) fn hosted_rules<'c>(
-        &self,
-        config: &'c ResolvedConfig,
-        text: &[u8],
-    ) -> (Vec<&'c ConfiguredJsRule>, Vec<Arc<js_plugin::Rule>>) {
-        self.split_hosted(config, text, &|_| false)
-    }
-
-    /// [`Context::hosted_rules`] that run in the host beside `ran`, the residual that ESLint has run on the component: the rules
-    /// that are in it do not.
-    fn hosted_beside<'c>(
-        &self,
-        config: &'c ResolvedConfig,
-        text: &[u8],
-        ran: Option<&Residual>,
-    ) -> Vec<&'c ConfiguredJsRule> {
-        let has_run = |rule: &Arc<js_plugin::Rule>| ran.is_some_and(|it| it.has(&rule.id));
-        self.split_hosted(config, text, &has_run).0
-    }
-
-    /// [`Context::hosted_rules`], where `is_moved` says which of those that are not configured in comments ESLint runs.
-    fn split_hosted<'c>(
-        &self,
-        config: &'c ResolvedConfig,
-        text: &[u8],
-        is_moved: &dyn Fn(&Arc<js_plugin::Rule>) -> bool,
-    ) -> (Vec<&'c ConfiguredJsRule>, Vec<Arc<js_plugin::Rule>>) {
-        let (mut hosted, mut moved) = (Vec::new(), Vec::new());
-        let on = (config.js_rules.iter()).filter(|it| it.severity != Severity::Off);
-        let mut in_comments = None;
-        for it in on.filter(|it| runs_in_host(config, &it.configured.rule)) {
-            let rule = &it.configured.rule;
-            let is_configured_in_comments = self.options.inline_config
-                && !config.linter.no_inline_config
-                && (in_comments
-                    .get_or_insert_with(|| bun_lint::linter::rules_configured_in_comments(text)))
-                .iter()
-                .any(|id| {
-                    config
-                        .find_js_rule(id)
-                        .flatten()
-                        .is_some_and(|it| Arc::ptr_eq(it, rule))
-                });
-            if is_configured_in_comments {
-                moved.push(Arc::clone(rule));
-                continue;
-            }
-            if self
-                .lint_options()
-                .rule_filter
-                .is_some_and(|filter| !filter(&RuleId::Js(Arc::clone(rule)), it.severity))
-            {
-                continue;
-            }
-            match is_moved(rule) {
-                true => moved.push(Arc::clone(rule)),
-                false => hosted.push(it),
-            }
+    /// Whether a comment of `text` configures a rule that is on for the components of `config` and runs in the host.
+    fn configures_hosted_rules(&self, config: &ResolvedConfig, text: &[u8]) -> bool {
+        if !self.options.inline_config
+            || config.linter.no_inline_config
+            || !has_hosted_rules(config)
+        {
+            return false;
         }
-        (hosted, moved)
+        let configured = bun_lint::linter::rules_configured_in_comments(text);
+        let configured: Vec<&Arc<js_plugin::Rule>> = (configured.iter())
+            .filter_map(|id| config.find_js_rule(id).flatten())
+            .collect();
+        hosted_in(config)
+            .any(|it| (configured.iter()).any(|rule| Arc::ptr_eq(rule, &it.configured.rule)))
+    }
+
+    /// The rules that [run in the host](runs_in_host) on a component with `config` where ESLint runs none, and that the
+    /// options of the run do not filter out.
+    fn hosted_rules<'c>(&self, config: &'c ResolvedConfig) -> Vec<&'c ConfiguredJsRule> {
+        let filter = self.lint_options().rule_filter;
+        let is_run = |it: &&ConfiguredJsRule| {
+            filter.is_none_or(|filter| {
+                filter(&RuleId::Js(Arc::clone(&it.configured.rule)), it.severity)
+            })
+        };
+        hosted_in(config).filter(is_run).collect()
     }
 
     /// The same of the `.svelte.js` or `.svelte.ts` file `text`, with `config` from [`Shared::config_for_script`].
@@ -828,13 +807,14 @@ impl Context<'_, '_> {
     }
 
     /// Lints `text` as the component at `path` with the rules here. `again`: see [`LintOptions::again`], with what it has
-    /// in the places of the component. `residual`: the rules that only ESLint runs on components, and what lints `text` with
-    /// them, whose messages are merged with those of the rules here before the comments of the file are applied
-    /// ([`LintOptions::residual`]). `hand_off`: lints `text` in ESLint with all its rules, where Svelte refuses it in other
-    /// words or at another place than here ([`svelte_text`]), or not at all. Without it, the words here are said. Where the
+    /// in the places of the component. `residual`: the rules that only ESLint runs on components, with those that would run in
+    /// the host ([`Residual::with_hosted`]), and what lints `text` with them, whose messages are merged with those of the rules
+    /// here before the comments of the file are applied ([`LintOptions::residual`]). Without it, the rules of JavaScript
+    /// plugins run in the host. `hand_off`: lints `text` in ESLint with all its rules, where Svelte refuses it in other words
+    /// or at another place than here ([`svelte_text`]), or not at all. Without it, the words here are said. Where the
     /// processor of eslint-plugin-svelte is configured ([`processes_here`]), it removes what the HTML comments and
     /// `settings.svelte.ignoreWarnings` disable once the comments of the program are applied. [`NeedsServices`] only with
-    /// `hand_off`: then ESLint is there to run the rule.
+    /// `hand_off` and without `residual`: then ESLint is there to run the rules of the host, and has run nothing yet.
     ///
     /// [`LintOptions::again`]: bun_lint::linter::LintOptions::again
     /// [`LintOptions::residual`]: bun_lint::linter::LintOptions::residual
@@ -901,7 +881,11 @@ impl Context<'_, '_> {
         {
             return Ok(lint(text));
         }
-        let hosted = self.hosted_beside(base, text, ran);
+        // ESLint runs all the rules of JavaScript plugins on the component, or none: then they run in the host.
+        let hosted = match ran {
+            Some(_) => Vec::new(),
+            None => self.hosted_rules(base),
+        };
         let settings = base.js_settings.as_deref();
         // ESLint says nothing else about a file that its parser refuses.
         let residual = match residual.map(|(_, lint)| lint(text)) {
@@ -910,25 +894,13 @@ impl Context<'_, '_> {
         };
         let is_thrown_by_residual = residual.as_ref().is_some_and(|it| it.thrown.is_some());
         // ESLint makes the rules in the order of the configuration before it calls any listener, and the first that throws as it is
-        // made fails: what one that only it runs throws comes after what one made before it here throws.
-        let fails_to_load = match residual.as_ref().filter(|it| it.thrown.is_some()) {
-            Some(linted)
-                if (fails_to_load.as_ref())
-                    .is_none_or(|(rule, _)| is_made_before(base, thrower(linted), rule)) =>
-            {
-                let thrown = linted.thrown.as_deref().unwrap_or_default();
-                // What a listener throws comes after every rule is made: no rule has the empty name.
-                let rule = thrower(linted).unwrap_or_default().to_vec();
-                if again.is_some()
-                    || settings.is_none()
-                    || made_before(base, &hosted, &rule).is_empty()
-                {
-                    return Ok(residual.unwrap_or_default());
-                }
-                Some((rule, thrown.to_vec()))
-            }
-            _ => fails_to_load,
-        };
+        // made fails: what the residual throws, unless a rule here that fails to load is made before the one it was setting up.
+        if let Some(linted) = residual.as_ref().filter(|it| it.thrown.is_some())
+            && (fails_to_load.as_ref())
+                .is_none_or(|(rule, _)| is_made_before(base, thrower(linted), rule))
+        {
+            return Ok(residual.unwrap_or_default());
+        }
         let names = self.residual_of_component(base, text, path);
         // When it is linted again, those rules ran the first time.
         let typed = again
@@ -1110,8 +1082,8 @@ impl Context<'_, '_> {
                             let how = (settings, &before[..], hand_off.is_some());
                             match self.run_in_host(file, how, thrown_as, &parse_again, true) {
                                 Err(Hosted::Thrown(it)) => Some(it),
-                                Err(Hosted::NeedsServices(rule)) => {
-                                    needs_services = Some(NeedsServices(rule));
+                                Err(Hosted::NeedsServices) => {
+                                    needs_services = Some(NeedsServices);
                                     return;
                                 }
                                 _ => None,
@@ -1148,8 +1120,8 @@ impl Context<'_, '_> {
                                 });
                                 return;
                             }
-                            Err(Hosted::NeedsServices(rule)) => {
-                                needs_services = Some(NeedsServices(rule));
+                            Err(Hosted::NeedsServices) => {
+                                needs_services = Some(NeedsServices);
                                 return;
                             }
                         }
@@ -1221,15 +1193,15 @@ impl Context<'_, '_> {
 }
 
 /// A rule that [runs in the host](runs_in_host) has asked for parser services on a component that only ESLint has there: the
-/// component is linted again with the rule in its residual.
-pub(crate) struct NeedsServices(pub(crate) Arc<js_plugin::Rule>);
+/// component is linted again, and ESLint runs all such rules on it ([`Residual::with_hosted`]).
+pub(crate) struct NeedsServices;
 
 /// Why [`Context::run_in_host`] has no messages.
 enum Hosted {
     /// ESLint throws this for the file.
     Thrown(Vec<u8>),
-    /// This rule needs parser services that only ESLint has.
-    NeedsServices(Arc<js_plugin::Rule>),
+    /// A rule needs parser services that only ESLint has.
+    NeedsServices,
 }
 
 impl Context<'_, '_> {
@@ -1288,11 +1260,9 @@ impl Context<'_, '_> {
         };
         let at = failure.rule.map(|it| it as usize);
         let rule = at.and_then(|at| rules.get(at).copied());
-        if can_move
-            && let Some(rule) = rule
-            && js_plugin::Host::asks_for_parser_services(&failure.message)
+        if can_move && rule.is_some() && js_plugin::Host::asks_for_parser_services(&failure.message)
         {
-            return Err(Hosted::NeedsServices(Arc::clone(&rule.configured.rule)));
+            return Err(Hosted::NeedsServices);
         }
         let id = rule.map(|it| &it.configured.rule.id[..]);
         match bun_lint::linter::js_plugin_failure(&failure, id, path, config) {
