@@ -38,8 +38,7 @@ pub(super) const MULTILINE_OBJECT_LITERALS: u32 = 1 << 13;
 const FORBID_INDEXED_ACCESS_SYMBOL_REFERENCES: u32 = 1 << 14;
 pub(super) const WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME: u32 = 1 << 15;
 pub(super) const WRITE_ARRAY_AS_GENERIC_TYPE: u32 = 1 << 16;
-/// Not of the node builder: the members of an object type in the order of TypeScript 6
-/// (`insertion_order_of_props`).
+/// Not a node builder flag: an object type's members in TypeScript 6's order (`insertion_order_of_props`).
 pub(super) const INSERTION_ORDER: u32 = 1 << 17;
 /// The flags that `typeToString` passes to `typeToStringEx`.
 pub(super) const TYPE_TO_STRING: u32 =

@@ -784,8 +784,7 @@ impl<'c, 'p, 's> Services<'c, 'p, 's> {
         self.list(&symbols)
     }
 
-    /// `properties_of_type` in the order of TypeScript 6 without `stableTypeOrdering`
-    /// (`Checker::insertion_order_of_props`).
+    /// `properties_of_type` in TypeScript 6's order without `stableTypeOrdering` (`Checker::insertion_order_of_props`).
     pub fn properties_of_type_in_insertion_order(&mut self, ty: TypeId) -> &'c [SymbolRef] {
         if let Some(&known) = self.properties_in_insertion_order.get(&ty) {
             return known;

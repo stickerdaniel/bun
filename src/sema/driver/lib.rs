@@ -461,13 +461,13 @@ pub enum TaskSize {
 /// `PlanOptions::rejects_broken_configurations`
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Rejects {
-    /// A program is made all the same, as `tsc` makes one: only a file that can't be read has none.
+    /// A program is created anyway, as `tsc` does. Only a file that can't be read gets none.
     #[default]
     Nothing,
-    /// `getWatchProgramsForProjects` of typescript-eslint: also one that has an error of its own
-    /// (`GetConfigFileParsingDiagnostics`) but 18003, which there are no files for.
+    /// typescript-eslint's `getWatchProgramsForProjects`: also one with its own error
+    /// (`GetConfigFileParsingDiagnostics`), except 18003, which says there are no files.
     Unparsed,
-    /// `CreateProgram` of tsgolint: also one that the program has an error about, in its options and its files
+    /// tsgolint's `CreateProgram`: also one that the program reports an error about, in its options or files
     /// (`GetProgramDiagnostics`).
     Everything,
 }
@@ -503,11 +503,11 @@ pub struct PlanOptions {
     /// configuration file or one that it references, or else the same for the configuration files further up
     /// (`findOrCreateDefaultConfiguredProjectWorker`). A file that no project includes isn't checked.
     pub requires_including_project: bool,
-    /// With `Request::listed_projects`, a file of `Request::paths` that none of them has among its root files is not
-    /// checked, as typescript-eslint throws for it.
+    /// With `Request::listed_projects`, a file in `Request::paths` that none of them has among its root files isn't
+    /// checked, because typescript-eslint throws for it.
     pub only_in_listed_projects: bool,
-    /// The files that `Request::script_kinds` and `Request::script_kinds_by_extension` give a language are no modules that
-    /// an import finds by their names (`Host::imports_script_kinds_by_name`).
+    /// True if the files that `Request::script_kinds` and `Request::script_kinds_by_extension` assign a language aren't
+    /// modules an import can resolve by name (`Host::imports_script_kinds_by_name`).
     pub script_kinds_only_set_languages: bool,
     /// With `requires_including_project`: `Request::project` isn't the project of every file. It's the project of
     /// the files that no project includes, which are checked after all. It's never rejected, and shares no parsed file
@@ -515,7 +515,7 @@ pub struct PlanOptions {
     /// unchecked, because a separate request after this one has all the threads for them, and this request's memory is
     /// free by then.
     pub project_is_fallback: bool,
-    /// Which configuration files with an error get no program. No file is checked in one. See
+    /// The config files with an error that get no program. No file is checked in one. See
     /// `Report::rejected_programs`.
     pub rejects_broken_configurations: Rejects,
     /// A program's `lib.*.d.ts` files come from the `typescript` installed for it: the first `node_modules/typescript`

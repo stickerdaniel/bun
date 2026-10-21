@@ -17,10 +17,10 @@ pub(crate) struct FromParser<'p> {
     pub(crate) is_typescript: bool,
     /// Parsing a part ran out of stack.
     pub(crate) is_nested_too_deeply: bool,
-    /// The last error, if it is TypeScript-only syntax in JavaScript: the offset where acorn stops, and where that
+    /// The last error, if it's TypeScript-only syntax in JavaScript: the offset where acorn stops, and where that
     /// syntax starts.
     pub(crate) typescript_at: Option<(usize, usize)>,
-    /// Offset of the last error, if it is the `=` of a shorthand property of an object: `{ a = 1 }`.
+    /// Offset of the last error, if it's the `=` of an object's shorthand property: `{ a = 1 }`.
     pub(crate) shorthand_at: Option<usize>,
     /// Offset where the last expression was cut off before an `as`, a `satisfies` or a `!`.
     pub(crate) stopped_at: Option<usize>,
@@ -65,8 +65,8 @@ fn describe<'b>(file: &'b File<'b>, e: Expr<'b>, at: u32, read_for: ReadFor) -> 
     }
 }
 
-/// svelte-eslint-parser's `hasTypeInfo`: an assertion, a literal, a function whose parameters and result are typed, and
-/// what is made of those. A loop over what is still to look at: the expression can be nested to any depth.
+/// svelte-eslint-parser's `hasTypeInfo`: an assertion, a literal, a function whose parameters and return are typed, and
+/// expressions built from those. A loop over what's left to inspect, because the expression can nest to any depth.
 fn has_type_info(e: Expr<'_>) -> bool {
     let mut pending: smallvec::SmallVec<[Expr<'_>; 8]> = smallvec::smallvec![e];
     while let Some(e) = pending.pop() {
@@ -172,7 +172,7 @@ fn assertion_at_end(e: Expr<'_>) -> Option<(u32, u32)> {
     }
 }
 
-/// In JavaScript: where acorn stops at the first thing that only TypeScript has, and where that starts.
+/// In JavaScript: where acorn stops at the first TypeScript-only syntax, and where that syntax starts.
 fn typescript_in<'a>(file: &'a File<'a>) -> Option<(u32, u32)> {
     let starts = file.first_typescript_syntax_in_javascript()?;
     let stops = bun_lint::linter::acorn_stops_at_typescript(file).unwrap_or(starts);
@@ -186,7 +186,7 @@ struct EarlyErrors<'a> {
     /// Number of non-arrow functions and classes that enclose the current node.
     depth: u32,
     first_error: Option<u32>,
-    /// The first error is the `=` of a shorthand property.
+    /// True if the first error is a shorthand property's `=`.
     is_shorthand: bool,
     /// In JavaScript, the offset of the first TypeScript `as`, `satisfies` or `!`. acorn stops before it.
     first_typescript_operator: Option<u32>,

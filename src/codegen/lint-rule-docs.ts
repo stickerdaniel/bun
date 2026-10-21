@@ -45,9 +45,10 @@ export type Rule = {
   kind: string | null;
   category: string | null;
   fix: string;
-  /** It reads types: it needs them, or a rule of eslint-plugin-svelte uses them where the configuration has them. */
+  /** True if it reads types: it needs them, or it's an eslint-plugin-svelte rule that uses them when the config
+  /** provides them. */
   type_aware: boolean;
-  /** It needs types to do anything. */
+  /** True if it needs types to do anything. */
   requires_types: boolean;
   deprecated: boolean;
   on_by_default: "error" | "warn" | false;
@@ -233,10 +234,11 @@ export default [
   }`;
 }
 
-/** A rule of eslint-plugin-svelte, which runs on the Svelte components that an ESLint config lints with svelte-eslint-parser. */
+/** An eslint-plugin-svelte rule, which runs on the Svelte components that an ESLint config lints with
+/** svelte-eslint-parser. */
 export const isOfComponents = (rule: Rule) => pageOf(rule).startsWith("svelte/");
 
-/** The "## Configure" section of a rule of eslint-plugin-svelte. Only an ESLint config lints components. */
+/** The "## Configure" section of an eslint-plugin-svelte rule. Only an ESLint config lints components. */
 function componentSection(rule: Rule) {
   const config = rule.type_aware
     ? `import svelte from "eslint-plugin-svelte";
@@ -320,7 +322,7 @@ const PLUGINS: Record<string, string> = {
   "markdown": "Markdown",
 };
 
-/** What the index says of the rules of a plugin before their table. */
+/** The index's note on a plugin's rules, shown before their table. */
 const NOTES: Record<string, string> = {
   svelte:
     "The rules of `eslint-plugin-svelte`. Bun runs them in the place of the package's on the Svelte components that an ESLint config lints with `svelte-eslint-parser`, under whatever name the config gives the plugin. See [Svelte](/lint/plugins#svelte).\n\n",
@@ -371,7 +373,7 @@ export type Example = {
   languageOptions?: Record<string, unknown>;
   /** Fake packages to install next to the example (name to version). For rules that check installed versions. */
   packages?: Record<string, string>;
-  /** Lint the component with the processor of eslint-plugin-svelte, `processor: "svelte/svelte"`. */
+  /** Lint the component with eslint-plugin-svelte's processor, `processor: "svelte/svelte"`. */
   processor?: boolean;
   /** Extra files to write next to the example. */
   files: Record<string, string>;
@@ -500,7 +502,7 @@ const joinsPaths = new Set(["import/named", "import/no-relative-packages"]);
 export async function lintExamples(dir: string, examples: Example[], byPage: Map<string, Rule>, lint: Lint) {
   const outcomes = new Map<Example, Outcome>();
   const nameOf = (it: Example) => `${it.page.replaceAll("/", "__")}__${it.line}`;
-  // Those in another language, and those of the rules of eslint-plugin-svelte, are below an ESLint config of their own.
+  // Examples in another language, and those of eslint-plugin-svelte rules, run under their own ESLint config.
   const languagesOf = (it: Example) => byPage.get(it.page)!.languages;
   const isInComponents = (it: Example) => isOfComponents(byPage.get(it.page)!);
   const rootOf = (it: Example) => (it.packages?.svelte ? `svelte-${it.packages.svelte}` : "svelte");
@@ -522,7 +524,7 @@ export async function lintExamples(dir: string, examples: Example[], byPage: Map
     for (const [name, content] of Object.entries(it.files)) put(join(directoryOf(it), name), content);
     for (const [name, version] of Object.entries(it.packages ?? {}))
       put(join(directoryOf(it), "node_modules", name, "package.json"), JSON.stringify({ name, version }));
-    // The rules about SvelteKit look for it among the dependencies of the project.
+    // The SvelteKit rules look for it among the project's dependencies.
     if (isInComponents(it) && it.packages && !it.files["package.json"])
       put(join(directoryOf(it), "package.json"), JSON.stringify({ devDependencies: it.packages }));
     // Escape `*/` in options like `**/*.js`, or it would close the comment.
@@ -563,7 +565,7 @@ export async function lintExamples(dir: string, examples: Example[], byPage: Map
       `${imports.join("\n")}\nexport default [\n${objects.join(",\n")}\n];\n`,
     );
   }
-  // The version of Svelte is that of the `svelte` next to eslint-plugin-svelte, so each version has a directory of its own.
+  // The Svelte version is that of the `svelte` next to eslint-plugin-svelte, so each version gets its own directory.
   const inComponents = examples.filter(isInComponents);
   const componentRoots = Map.groupBy(inComponents, it => rootOf(it));
   for (const [name, part] of componentRoots) {
@@ -581,7 +583,7 @@ export async function lintExamples(dir: string, examples: Example[], byPage: Map
       join(root, "eslint.config.mjs"),
       `import parser from "svelte-eslint-parser";\nimport ts from "@typescript-eslint/parser";\nimport svelte from "eslint-plugin-svelte";\nexport default [\n  { plugins: { svelte } },\n${objects.join(",\n")}\n];\n`,
     );
-    // Nothing calls the packages, so stand-ins do: the rules here run in the place of those of eslint-plugin-svelte.
+    // Nothing calls the packages, so stand-ins are enough: the native rules replace eslint-plugin-svelte's.
     const ofSvelte = [...byPage.values()].filter(isOfComponents);
     const rules = ofSvelte.map(rule => {
       const schema = JSON.stringify(rule.schema ?? []);
@@ -602,10 +604,11 @@ module.exports = { meta: { name: "eslint-plugin-svelte" }, rules: { ${rules.join
     const throws = (name: string) =>
       `module.exports = { meta: { name: ${JSON.stringify(name)} }, parseForESLint() { throw new Error("parsed in ESLint"); } };`;
     standIn("svelte-eslint-parser", throws("svelte-eslint-parser"));
-    // A component is only linted where `eslint` is installed, for what Bun hands to it.
+    // A component is only linted if `eslint` is installed, for the parts Bun passes to it.
     standIn("eslint", `exports.Linter = class { verify() { throw new Error("linted by ESLint"); } };`);
     standIn("@typescript-eslint/parser", throws("typescript-eslint/parser"));
-    // `svelte/no-unused-svelte-ignore` asks the project's compiler, which here warns about each `<img>` without an `alt`.
+    // `svelte/no-unused-svelte-ignore` asks the project's compiler, which here warns about each `<img>` without an
+    // `alt`.
     standIn(
       "svelte",
       `exports.VERSION = ${JSON.stringify(version)};
@@ -631,7 +634,7 @@ exports.compile = code => {
         },
       },
     );
-    // The types of the stores, for the rules that read types.
+    // The stores' types, for the rules that read types.
     put(
       join(root, "node_modules", "svelte", "store.d.ts"),
       "export interface Readable<T> { subscribe(run: (value: T) => void, invalidate?: () => void): () => void }\nexport interface Writable<T> extends Readable<T> { set(value: T): void }\nexport function writable<T>(value: T): Writable<T>;\n",
@@ -805,7 +808,7 @@ if (import.meta.main) {
     const examples = [...byPage.keys()].flatMap(
       page => examplesIn(page, readFileSync(join(pagesRoot, page + ".mdx"), "utf8"))?.examples ?? [],
     );
-    // The paths that it reports of a component are real paths.
+    // The paths it reports for a component are real paths.
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bun-lint-rule-docs-")));
     try {
       put(

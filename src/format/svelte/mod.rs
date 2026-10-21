@@ -65,7 +65,7 @@ impl<'p> Parsers<'p> {
         })
     }
 
-    /// Parses `text`, from the byte `start` on. Returns `Err(None)` if an expression in it is nested too deeply.
+    /// Parses `text`, from byte `start` on. Returns `Err(None)` if an expression in it is nested too deeply.
     fn tree_of<'a>(
         self,
         text: &'a [u8],
@@ -116,10 +116,10 @@ impl<'p> Parsers<'p> {
     }
 }
 
-/// The tree of a component as it is in the file, for the linter. [`format`] takes off a byte order mark, carriage returns and
-/// white space at the ends first; here nothing is, so every span is a range of `text`. Svelte starts behind a byte order mark,
-/// which ESLint takes off before any parser sees the text. `Err(None)`: an expression is nested too deeply. An error is what
-/// Svelte says, also about TypeScript without `lang="ts"`, and its offset is a byte of `text`.
+/// A component's tree as it is in the file, for the linter. [`format`] first strips a byte order mark, carriage returns
+/// and whitespace at the ends. Here nothing is stripped, so every span is a range of `text`. Svelte starts after a byte
+/// order mark, which ESLint strips before any parser sees the text. `Err(None)` if an expression is nested too deeply.
+/// An error is Svelte's, also for TypeScript without `lang="ts"`, and its offset is a byte of `text`.
 pub fn parse_tree(
     text: &[u8],
     parts: ParseParts,

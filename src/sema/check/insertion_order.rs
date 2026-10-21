@@ -1,40 +1,36 @@
-//! The order of the properties of a type as TypeScript 6 has it without `stableTypeOrdering`: the
-//! order in which they were inserted into its symbol tables. TypeScript 7 sorts them by where they
-//! are declared, and so does the checker. This view is for what reads that order through
-//! `getPropertiesOfType` and `typeToString` under TypeScript 6, and changes nothing else.
+//! A type's property order as TypeScript 6 has it without `stableTypeOrdering`: the order in which the properties were
+//! inserted into its symbol tables. TypeScript 7 sorts them by declaration position, and so does the checker. This view
+//! is for code that reads that order through `getPropertiesOfType` and `typeToString` under TypeScript 6, and changes
+//! nothing else.
 //!
-//! - A class or an interface: what `symbol.members` holds (declarations merged in the order of the
-//!   program's files, then module augmentations), then its late-bound members, then what each base
-//!   type adds, in the order of the heritage clauses (`resolveObjectTypeMembers`,
-//!   `addInheritedMembers`).
-//! - A union or an intersection: the properties of each constituent in turn, the first occurrence
-//!   of a name counts (`getPropertiesOfUnionOrIntersectionType`). The constituents of a union stay
-//!   in the order of `CompareTypes`, where TypeScript 6 has the order of type creation.
-//! - A spread: the properties of the right operand, then those of the left that it lacks
-//!   (`getSpreadType`). A rest: those of the type that is destructured (`getRestType`).
-//! - A mapped type over `keyof T`: in the order of the properties of `T`. A reverse mapped type:
-//!   in the order of the properties of its source (`resolveReverseMappedTypeMembers`).
-//! - The constructor of a class, a module or a namespace as a value: the order of its exports
-//!   (`prototype` first, the functions of a namespace before its other declarations), then what
-//!   it re-exports or inherits.
-//! - Any other type: the order of the checker, which for an object literal or a type literal is
-//!   the order of the source.
+//! - A class or an interface: what `symbol.members` holds (declarations merged in program file order, then module
+//!   augmentations), then its late-bound members, then what each base type adds, in heritage clause order
+//!   (`resolveObjectTypeMembers`, `addInheritedMembers`).
+//! - A union or an intersection: each constituent's properties in turn, where a name's first occurrence counts
+//!   (`getPropertiesOfUnionOrIntersectionType`). A union's constituents stay in `CompareTypes` order, where TypeScript
+//!   6 has type creation order.
+//! - A spread: the right operand's properties, then the left's that it lacks (`getSpreadType`). A rest: the
+//!   destructured type's (`getRestType`).
+//! - A mapped type over `keyof T`: in the order of `T`'s properties. A reverse mapped type: in the order of its
+//!   source's properties (`resolveReverseMappedTypeMembers`).
+//! - A class constructor, module or namespace as a value: its export order (`prototype` first, a namespace's functions
+//!   before its other declarations), then what it re-exports or inherits.
+//! - Any other type: the checker's order, which for an object literal or a type literal is source order.
 
 use super::*;
 use crate::bind::{Decl, MemberOwner};
 
-/// A step of the walk of [`Checker::names_in_insertion_order`].
+/// A step in [`Checker::names_in_insertion_order`]'s walk.
 enum Step {
-    /// Collect the names of the type: first those of the types it is made of.
+    /// Collect the type's names: first those of the types it's built from.
     Enter(TypeId),
-    /// Those of the types it is made of, its parts, are known: put them together.
+    /// The names of its parts, the types it's built from, are known: combine them.
     Exit(TypeId, Vec<TypeId>),
 }
 
 impl<'p, 's> Checker<'p, 's> {
-    /// The order of `props`, the properties of the object type `ty`, that TypeScript 6 has by
-    /// default: indices into `props`. `ty` may be a union or an intersection, whose `props` are
-    /// those of `reduced_apparent_type_as_object`.
+    /// TypeScript 6's default order of `props`, the properties of the object type `ty`, as indices into `props`. `ty`
+    /// may be a union or an intersection, whose `props` are those of `reduced_apparent_type_as_object`.
     pub(crate) fn insertion_order_of_props(&mut self, ty: TypeId, props: &[Prop]) -> Vec<usize> {
         let rank = rank_of(&self.names_in_insertion_order(ty));
         let mut order: Vec<usize> = (0..props.len()).collect();
@@ -42,10 +38,9 @@ impl<'p, 's> Checker<'p, 's> {
         order
     }
 
-    /// The names of the properties of `ty` in the order of TypeScript 6, each once. Each type that
-    /// it is made of is ordered once, however many bases share it, and without recursion, however
-    /// deep the bases or spreads go. A type that is reached again while its own names are being
-    /// collected, through a circular base, adds no names there.
+    /// The names of `ty`'s properties in TypeScript 6's order, each once. Each type it's built from is ordered once,
+    /// however many bases share it, and without recursion, however deep the bases or spreads go. A type reached again
+    /// while its own names are being collected, through a circular base, adds no names there.
     fn names_in_insertion_order(&mut self, ty: TypeId) -> Vec<Atom> {
         let root = self.reduced_apparent_type(ty);
         let mut done: FxHashMap<TypeId, Vec<Atom>> = FxHashMap::default();
@@ -79,8 +74,8 @@ impl<'p, 's> Checker<'p, 's> {
         done.remove(&root).unwrap_or_default()
     }
 
-    /// The types whose names come into those of `ty`, in the order in which they come, as
-    /// [`Checker::names_with_parts`] takes them.
+    /// The types whose names contribute to `ty`'s, in the order they contribute, as [`Checker::names_with_parts`] takes
+    /// them.
     fn parts_in_insertion_order(&mut self, ty: TypeId) -> Vec<TypeId> {
         let parts = match *self.data(ty) {
             TypeData::Union(ref parts) | TypeData::Intersection(ref parts) => parts.to_vec(),
@@ -116,8 +111,8 @@ impl<'p, 's> Checker<'p, 's> {
             .collect()
     }
 
-    /// The names of the properties of `ty` in the order of TypeScript 6, given those of its parts.
-    /// A name may appear more than once: the first counts.
+    /// The names of `ty`'s properties in TypeScript 6's order, given its parts' names. A name may appear more than
+    /// once, and the first occurrence counts.
     fn names_with_parts(&mut self, ty: TypeId, parts: &[&[Atom]]) -> Vec<Atom> {
         let all_of_parts = || parts.iter().flat_map(|it| it.iter().copied());
         match *self.data(ty) {
@@ -138,7 +133,7 @@ impl<'p, 's> Checker<'p, 's> {
                 Some(order) => self.names_of_mapped_type(ty, file, node, order),
                 None => self.names_as_resolved(ty),
             },
-            // `getSpreadType(moduleType, { default })`: the `default` first.
+            // `getSpreadType(moduleType, { default })`: `default` comes first.
             TypeData::Anon {
                 origin: Origin::Namespace { with_default, .. },
                 ..
@@ -187,8 +182,7 @@ impl<'p, 's> Checker<'p, 's> {
         }
     }
 
-    /// The names of the properties of `ty`: those that `order` has in its order, then the others in
-    /// the order of its members.
+    /// The names of `ty`'s properties: the ones in `order`, in that order, then the others in member order.
     fn names_ranked_by(&mut self, ty: TypeId, order: impl Iterator<Item = Atom>) -> Vec<Atom> {
         let order: Vec<Atom> = order.collect();
         let rank = rank_of(&order);
@@ -197,7 +191,7 @@ impl<'p, 's> Checker<'p, 's> {
         names
     }
 
-    /// The names of the properties of `ty` in the order of its members.
+    /// The names of `ty`'s properties in member order.
     fn names_as_resolved(&mut self, ty: TypeId) -> Vec<Atom> {
         match self.members(ty) {
             Some(members) => members.shape().props.iter().map(|p| p.name).collect(),
@@ -205,8 +199,8 @@ impl<'p, 's> Checker<'p, 's> {
         }
     }
 
-    /// The names of what the class or interface `target`, which `ty` is a reference to, declares:
-    /// [`Checker::names_with_parts`] adds those of its bases.
+    /// The names that the class or interface `target`, which `ty` references, declares. [`Checker::names_with_parts`]
+    /// adds its bases' names.
     fn own_names_of_class_or_interface(&mut self, ty: TypeId, target: Sym) -> Vec<Atom> {
         let Some(members) = self.members(ty) else {
             return Vec::new();
@@ -229,14 +223,13 @@ impl<'p, 's> Checker<'p, 's> {
         own.into_iter().map(|it| it.1).collect()
     }
 
-    /// Whether `prop` is a member with a computed name that the binder could not name.
+    /// True if `prop` is a member with a computed name the binder couldn't resolve.
     fn has_computed_name(&self, prop: &Prop) -> bool {
         matches!(prop.source, PropSource::Symbol(symbol)
             if self.files().symbol(symbol).name == known::computed)
     }
 
-    /// Whether a declaration of `prop` is a member of a declaration of the class or interface
-    /// `owner`.
+    /// True if a declaration of `prop` is a member of a declaration of the class or interface `owner`.
     fn is_member_of(&self, prop: &Prop, owner: Sym) -> bool {
         let PropSource::Symbol(symbol) = prop.source else {
             return false;
@@ -256,8 +249,8 @@ impl<'p, 's> Checker<'p, 's> {
         })
     }
 
-    /// `resolveMappedTypeMembers`: over `keyof T` it adds a property for each property of `T` in
-    /// turn, whose names are `order`. Over anything else it goes through a union.
+    /// `resolveMappedTypeMembers`: over `keyof T` it adds a property for each of `T`'s properties in turn, whose names
+    /// are `order`. Over anything else it distributes over a union.
     fn names_of_mapped_type(
         &mut self,
         ty: TypeId,
@@ -274,8 +267,8 @@ impl<'p, 's> Checker<'p, 's> {
         let param = self.type_param(file, mapped.param);
         let mut keyed: Vec<(usize, Atom)> = Vec::with_capacity(members.shape().props.len());
         for prop in members.shape().props.iter() {
-            // With an `as` clause the name is made from the key: the property of `T` that it was
-            // added for is the one of the key, or the first of several keys of one name.
+            // With an `as` clause the name comes from the key: the property of `T` it was added for is the key's, or
+            // the first of several keys with one name.
             let at = if renames {
                 let key = self.types().map(prop.mapper, param);
                 let keys = key.map(|key| self.parts(key).to_vec()).unwrap_or_default();
@@ -293,7 +286,7 @@ impl<'p, 's> Checker<'p, 's> {
     }
 }
 
-/// The place of each name in `names`, that of its first occurrence.
+/// Each name's index in `names`, at its first occurrence.
 fn rank_of(names: &[Atom]) -> FxHashMap<Atom, usize> {
     let mut rank: FxHashMap<Atom, usize> = FxHashMap::default();
     for (i, &name) in names.iter().enumerate() {

@@ -1616,11 +1616,11 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// A statement at the top of a style sheet, as `postcss-safe-parser` 7 has it.
+/// A top-level statement in a style sheet, as `postcss-safe-parser` 7 has it.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SafeStatement {
-    /// A declaration, from its first word: where it starts and ends (`source.start.offset`, `source.end.offset`), and where
-    /// `prop` is, without a leading `_` or `*`, which is before it then.
+    /// A declaration, from its first word: its start and end (`source.start.offset`, `source.end.offset`), and the span
+    /// of `prop` without a leading `_` or `*`, which then comes before it.
     Declaration {
         start: u32,
         end: u32,
@@ -1632,11 +1632,11 @@ pub enum SafeStatement {
     },
 }
 
-/// What eslint-plugin-svelte 3's `TemplateSafeParser` makes of `css`, the value of a `style` attribute of a component:
-/// `postcss-safe-parser` 7 on the tokens of `postcss` 8.5 with `ignoreErrors`, where `templateTokenize` makes one word of a
-/// `{` up to its `}`. So there is no block. `None`: there is an at-rule, which the plugin does not read the value with.
-/// Offsets are bytes of `css`. Where `postcss` would leave a position `undefined` or `0` and go on with the next one
-/// (`token[3] || token[2]`), so does this.
+/// What eslint-plugin-svelte 3's `TemplateSafeParser` produces for `css`, the value of a component's `style` attribute:
+/// `postcss-safe-parser` 7 on `postcss` 8.5's tokens with `ignoreErrors`, where `templateTokenize` makes one word from
+/// a `{` up to its `}`. So there are no blocks. `None` if there's an at-rule, in which case the plugin doesn't read the
+/// value. Offsets are bytes of `css`. Where `postcss` would leave a position `undefined` or `0` and fall back to the
+/// next one (`token[3] || token[2]`), so does this.
 pub fn parse_safe_template(css: &[u8]) -> Option<Vec<SafeStatement>> {
     if css.len() >= (u32::MAX / 2) as usize {
         return None;
@@ -1675,12 +1675,12 @@ pub fn parse_safe_template(css: &[u8]) -> Option<Vec<SafeStatement>> {
     Some(parser.statements)
 }
 
-/// `a || b` of JavaScript for two positions, where `0` is no position either.
+/// JavaScript's `a || b` for two positions, where `0` also counts as no position.
 fn either(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     a.filter(|&it| it != 0).or(b)
 }
 
-/// `token[2]`, which a space has not.
+/// `token[2]`, which a space doesn't have.
 fn start_of(token: Token) -> Option<u32> {
     (token.kind != TokenKind::Space).then_some(token.start)
 }
@@ -1689,12 +1689,12 @@ struct SafeParser<'a> {
     css: &'a [u8],
     tokenizer: Tokenizer<'a>,
     statements: Vec<SafeStatement>,
-    /// A rule has started: what the plugin does not read either.
+    /// True once a rule has started, which the plugin doesn't read either.
     has_block: bool,
 }
 
 impl SafeParser<'_> {
-    /// `nextToken` of `templateTokenize`.
+    /// `templateTokenize`'s `nextToken`.
     fn next(&mut self) -> Option<Token> {
         let mut depth = 0i32;
         let mut merged: Option<(Token, Option<u32>, u32)> = None;
@@ -1727,7 +1727,7 @@ impl SafeParser<'_> {
         })
     }
 
-    /// `other` of `postcss`'s `Parser`.
+    /// `postcss`'s `Parser#other`.
     fn other(&mut self, start: Token) {
         let is_custom = start.range.of(self.css).starts_with(b"--");
         let (mut tokens, mut brackets, mut colon, mut end) = (Vec::new(), Vec::new(), false, false);
@@ -1771,9 +1771,9 @@ impl SafeParser<'_> {
         }
     }
 
-    /// `decl` of `postcss-safe-parser`: that of `postcss` where a word is among more than one token. The safe parser's
-    /// `precheckMissedSemicolon` makes a declaration of its own of what follows a word before a second `:`, and so on: in a
-    /// loop here, where `postcss` calls itself.
+    /// `postcss-safe-parser`'s `decl`: `postcss`'s, where a word spans several tokens. The safe parser's
+    /// `precheckMissedSemicolon` makes a separate declaration of what follows a word before a second `:`, and so on,
+    /// which is a loop here where `postcss` recurses.
     fn decl(&mut self, mut tokens: &[Token]) {
         loop {
             if tokens.len() < 2 || !tokens.iter().any(|it| it.kind == TokenKind::Word) {
@@ -1833,7 +1833,7 @@ impl SafeParser<'_> {
         }
     }
 
-    /// `colon` of `postcss`'s `Parser`, whose `doubleColon` the safe parser leaves alone.
+    /// `postcss`'s `Parser#colon`, whose `doubleColon` the safe parser leaves alone.
     fn colon(&self, tokens: &[Token]) -> Option<usize> {
         let (mut brackets, mut prev) = (0i32, None::<Token>);
         for (i, &token) in tokens.iter().enumerate() {

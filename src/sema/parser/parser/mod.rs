@@ -277,7 +277,7 @@ pub(crate) struct Parser<'a, const GENERAL: bool, const COMMENTS: bool> {
     failed_at: (T, u32),
     /// `failed_at`, if that call is why the last `try_parse` rolled back.
     pub(crate) was_abandoned_at: Option<(T, u32)>,
-    /// That call ends the file, in a speculative parse too: [`Parser::keep_failure`].
+    /// True if that call ends the file, even in a speculative parse: [`Parser::keep_failure`].
     is_failure_kept: bool,
 }
 
@@ -1064,8 +1064,8 @@ impl<'a, const GENERAL: bool, const COMMENTS: bool> Parser<'a, GENERAL, COMMENTS
         None
     }
 
-    /// What has failed is the error of the file, though a speculative parse is going on: TypeScript keeps what that has
-    /// read, and reports the error.
+    /// Makes the current failure the file's error, even during a speculative parse: TypeScript keeps what it has read,
+    /// and reports the error.
     pub(crate) fn keep_failure(&mut self) {
         self.is_failure_kept = self.lx.rejection == Some(Rejection::Syntax);
     }
