@@ -4732,6 +4732,114 @@ function sveltePorts(more = "") {
 
 const sveltePlugin = sveltePorts();
 
+// A fake `eslint` whose `Linter` lints as the `runRules` of ESLint 10 does, on a `Program` of one line from a fake
+// svelte-eslint-parser that has `getStyleContext`: it sets up the rules in the order of the configuration, then parses every
+// key as a selector and calls the listeners, and says of what they throw what its `Linter` says. Its configurations have
+// `getRuleDefinition`, so the worker traces the rules. `withTraverser`: the traversal is in `lib/linter/source-code-traverser.js`,
+// as in ESLint 10, else in the `Linter`'s module.
+function eslintTen(withTraverser: boolean) {
+  const traverser = `class SourceCodeTraverser {
+    static getInstance() {
+      return new this();
+    }
+    traverseSync(sourceCode, visitor) {
+      for (const key of visitor.keys())
+        if (!/^(?:[A-Za-z]+|\\*)(?::exit)?$/.test(key)) throw new SyntaxError(\`Syntax error in selector "\${key}"\`);
+      for (const exit of [false, true]) {
+        for (const [key, listeners] of visitor) {
+          if (key.endsWith(":exit") !== exit) continue;
+          for (const listener of listeners) {
+            try {
+              listener(sourceCode.ast);
+            } catch (err) {
+              err.currentNode = sourceCode.ast;
+              throw err;
+            }
+          }
+        }
+      }
+    }
+  }`;
+  return {
+    "node_modules/svelte-eslint-parser/index.js": `
+      module.exports = {
+        meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+        parseForESLint: text => ({
+          ast: { type: "Program", body: [], range: [0, text.length], loc: { start: { line: 1, column: 0 }, end: { line: 1, column: 0 } } },
+          services: { getStyleContext() {} },
+        }),
+      };`,
+    "node_modules/eslint/lib/config/flat-config-array.js": `
+      exports.FlatConfigArray = class extends Array {
+        constructor(configs) {
+          super();
+          this.push(...configs);
+        }
+        normalize() {}
+        getConfig() {
+          const [rules, plugins] = ["rules", "plugins"].map(key => Object.assign({}, ...Array.from(this, it => it[key])));
+          return { ...Object.assign({}, ...this), rules, plugins, getRuleDefinition(id) { const [prefix, name] = id.split("/"); return this.plugins[prefix]?.rules[name]; } };
+        }
+      };`,
+    ...(withTraverser
+      ? { "node_modules/eslint/lib/linter/source-code-traverser.js": `exports.SourceCodeTraverser = ${traverser};` }
+      : {}),
+    "node_modules/eslint/index.js": `
+      "use strict";
+      const SourceCodeTraverser = ${withTraverser ? 'require("./lib/linter/source-code-traverser.js").SourceCodeTraverser' : traverser};
+      exports.Linter = class {
+        verify(text, configs, { filename, ruleFilter, disableFixes }) {
+          const config = configs.getConfig(filename);
+          const { ast, services } = config.languageOptions.parser.parseForESLint(text, {});
+          const sourceCode = { text, ast, parserServices: services };
+          const messages = [];
+          const visitor = new Map();
+          try {
+            for (const [ruleId, setting] of Object.entries(config.rules)) {
+              const [severity] = [setting].flat();
+              if (severity === "off" || severity === 0 || !ruleFilter({ ruleId, severity: 2 })) continue;
+              const report = ({ node, message, fix }) => {
+                const made = typeof fix === "function" ? fix({ replaceTextRange: (range, text) => ({ range, text }) }) : fix;
+                const at = node.loc.start;
+                messages.push({ ruleId, severity: 2, message, line: at.line, column: at.column + 1, ...(made && !disableFixes ? { fix: made } : {}) });
+              };
+              let made;
+              try {
+                made = config.getRuleDefinition(ruleId).create({ id: ruleId, filename, sourceCode, report });
+              } catch (ex) {
+                ex.message = \`Error while loading rule '\${ruleId}': \${ex.message}\`;
+                throw ex;
+              }
+              if (made == null) throw new Error(\`The create() function for rule '\${ruleId}' did not return an object.\`);
+              for (const key of Object.keys(made)) {
+                const listener = made[key];
+                const handler = node => {
+                  try {
+                    return listener(node);
+                  } catch (error) {
+                    if (error !== null && typeof error === "object") error.ruleId = ruleId;
+                    throw error;
+                  }
+                };
+                visitor.set(key, [...(visitor.get(key) ?? []), handler]);
+              }
+            }
+            SourceCodeTraverser.getInstance().traverseSync(sourceCode, visitor);
+          } catch (err) {
+            err.message += \`\\nOccurred while linting \${filename}\`;
+            if (err.currentNode) err.message += \`:\${err.currentNode.loc.start.line}\`;
+            if (err.ruleId) err.message += \`\\nRule: "\${err.ruleId}"\`;
+            throw err;
+          }
+          return messages;
+        }
+        getSuppressedMessages() {
+          return [];
+        }
+      };`,
+  };
+}
+
 // `shout` of `shouting` without its fix.
 const quietShout = `{
   create: ({ report }) => ({
@@ -6545,19 +6653,19 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     timeout,
   );
 
-  // `local/early` runs in the host, and `svelte/late`, which is not here, in ESLint. ESLint makes all rules in the order of the
-  // configuration before it visits a node, so the first that throws as it is made fails, wherever it runs. The fake `eslint`
-  // throws what ESLint's `Linter` makes of the error.
+  // `svelte/late`, which is not here, only ESLint runs, so it runs `local/early` too. ESLint makes all rules in the order of the
+  // configuration before it visits a node, so the first that throws as it is made fails.
   test.each([
     [["local/early", "svelte/late"], "Error while loading rule 'local/early': EARLY"],
     [["svelte/late", "local/early"], "Error while loading rule 'svelte/late': LATE"],
   ])(
-    "of the rules %j, one that runs in the host and one that only ESLint runs, the first that fails to load fails",
+    "of the rules %j, one of a plugin and one that only ESLint runs, the first that fails to load fails",
     async (order, said) => {
       const rules = Object.fromEntries(order.map(it => [it, "error"]));
       const files = {
         ...svelteRules("<p></p>\n", {}),
-        ...sveltePackage(`{ late: { create() { throw new Error("Error while loading rule 'svelte/late': LATE"); } } }`),
+        ...sveltePackage(`{ late: { create() { throw new Error("LATE"); } } }`),
+        ...eslintTen(true),
         "eslint.config.mjs": `
         import parser from "svelte-eslint-parser";
         import svelte from "eslint-plugin-svelte";
@@ -6634,7 +6742,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
       };`,
   };
 
-  // `local/early` runs in the host and throws in `create`; `svelte/late`, which is not here, in ESLint. ESLint makes all rules
+  // `local/early` throws in `create`; `svelte/late`, which is not here, only ESLint runs, so it runs both. ESLint makes all rules
   // before it calls a listener, so what a listener of `svelte/late` throws comes after `local/early` in either order, also where
   // its message looks like one of a rule that failed to load. Where `svelte/late` fails as ESLint sets it up, without saying
   // that it failed to load, it fails first if it comes first. What is expected is what ESLint 10.11.0 says with the same rules.
@@ -6646,7 +6754,7 @@ describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
     ["has a listener that throws as ESLint reads it", "getter", "early", "local/early"],
     ["has a listener that throws as ESLint reads it", "getter", "late", "svelte/late"],
   ])(
-    "where the rule that only ESLint runs %s, of it and one that runs in the host the first to fail as it is set up fails (%s, %s first)",
+    "where the rule that only ESLint runs %s, of it and one of a plugin the first to fail as it is set up fails (%s, %s first)",
     async (_, kind, first, fails) => {
       const late = {
         listener: `create() { return { Program() { throw new Error("Error while loading rule 'svelte/late': LATE"); } }; }`,
@@ -10043,10 +10151,11 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // Only the rule that asks runs in ESLint, and only on the components where it asks, in whatever order and on whatever thread
-  // the components are linted. Each rule says where it ran: its `Program` listener runs in the host, `Line` in ESLint.
+  // Where a rule asks for services, ESLint runs it and every other rule of a plugin, and only on the components where it asks, in
+  // whatever order and on whatever thread the components are linted. Each rule says where it ran: its `Program` listener runs in
+  // the host, `Line` in ESLint.
   test(
-    "a rule refused on a component runs in ESLint on that component alone",
+    "a rule refused on a component has ESLint run the rules of plugins on that component alone",
     async () => {
       const files = {
         ...fixture("create"),
@@ -10077,9 +10186,9 @@ describe.concurrent("component service refusals", () => {
       ]);
       for (const result of runs) {
         expect(byFile(result.raw)).toEqual({
-          "a.svelte": ["a.svelte: 1:1 local/seen seen in eslint", "a.svelte: 1:1 local/plain plain in host"],
+          "a.svelte": ["a.svelte: 1:1 local/seen seen in eslint", "a.svelte: 1:1 local/plain plain in eslint"],
           "b.svelte": ["b.svelte: 1:1 local/seen seen in host", "b.svelte: 1:1 local/plain plain in host"],
-          "c.svelte": ["c.svelte: 1:1 local/seen seen in eslint", "c.svelte: 1:1 local/plain plain in host"],
+          "c.svelte": ["c.svelte: 1:1 local/seen seen in eslint", "c.svelte: 1:1 local/plain plain in eslint"],
         });
         expect(result.exitCode).toBe(1);
       }
@@ -10087,10 +10196,10 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
-  // A processor of a plugin that is not eslint-plugin-svelte gets the component, whose `sv/late` only ESLint runs. `local/seen`
-  // asks for services in the host, so it runs in ESLint too, and the processor gets what both report there.
+  // A processor of a plugin that is not eslint-plugin-svelte gets the component, whose `sv/late` only ESLint runs. So it runs
+  // `local/seen` too, whose services the host does not have, and the processor gets what both report there.
   test(
-    "a rule refused on a component that a processor gets runs in ESLint, under the processor",
+    "a rule that asks for services on a component that a processor gets runs in ESLint, under the processor",
     async () => {
       const files = {
         ...fixture("create"),
@@ -10123,6 +10232,101 @@ describe.concurrent("component service refusals", () => {
         "a.svelte: 1:1 local/seen processed: seen in eslint\na.svelte: 1:1 sv/late processed: late in eslint",
       );
       expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // `sv/late` only ESLint runs, so it runs `local/seen` too, which the host could not run without the services it asks for. Each
+  // runs once, and so does the processor of a plugin that is not eslint-plugin-svelte, for each time that a fix has the component
+  // linted again. What is expected is what ESLint 10.11.0 does with the same rules and processor.
+  test.each([false, true])(
+    "a rule that asks for services beside one that only ESLint runs runs once, under the processor (--fix: %p)",
+    async fix => {
+      const files = {
+        ...fixture("create"),
+        ...sveltePackage(`(() => {
+          const { appendFileSync } = require("node:fs");
+          const note = it => appendFileSync("events.txt", it + "\\n");
+          const late = { meta: { fixable: "code" }, create(context) {
+            note("create late");
+            return { Program(node) {
+              note("listen late");
+              const at = context.sourceCode.text.indexOf("before");
+              context.report({ node, message: "Late.", ...(at < 0 ? {} : { fix: f => f.replaceTextRange([at, at + 6], "after") }) });
+            } };
+          } };
+          return { late };
+        })()`),
+        ...eslintTen(true),
+        "eslint.config.mjs": `
+          import { appendFileSync } from "node:fs";
+          import parser from "svelte-eslint-parser";
+          import sv from "eslint-plugin-svelte";
+          const note = it => appendFileSync("events.txt", it + "\\n");
+          const seen = { create(context) {
+            note("create seen");
+            context.sourceCode.parserServices.getStyleContext();
+            return { Program(node) { note("listen seen"); context.report({ node, message: "Seen." }); } };
+          } };
+          const processor = {
+            supportsAutofix: true,
+            preprocess: text => (note("preprocess"), [text]),
+            postprocess: ([messages]) => (note("postprocess"), messages),
+          };
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser } },
+            { files: ["**/*.svelte"], plugins: { svelte: { processors: { svelte: processor } }, sv, local: { rules: { seen } } },
+              processor: "svelte/svelte", rules: { "local/seen": "error", "sv/late": "error" } },
+          ];`,
+        "a.svelte": "<p>before</p>\n",
+        "events.txt": "",
+      };
+      const result = await lint(
+        files,
+        ["-f", "json", ...(fix ? ["--fix"] : []), "a.svelte"],
+        ["events.txt", "a.svelte"],
+      );
+      const once = "preprocess\ncreate seen\ncreate late\nlisten seen\nlisten late\npostprocess\n";
+      expect(result.files["events.txt"]).toBe(fix ? once + once : once);
+      expect(result.files["a.svelte"]).toBe(fix ? "<p>after</p>\n" : "<p>before</p>\n");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // ESLint makes every rule of a component before it calls a listener. `svelte/resid` only ESLint runs, so it runs `local/hosted`
+  // too: in either order no listener runs before both are made. What is expected is what ESLint 10.11.0 does with the same rules.
+  test.each([
+    [["svelte/resid", "local/hosted"], "create resid\ncreate hosted\nlisten resid\nlisten hosted\n"],
+    [["local/hosted", "svelte/resid"], "create hosted\ncreate resid\nlisten hosted\nlisten resid\n"],
+  ])(
+    "of the rules %j, one that only ESLint runs and one of another plugin, both are made before a listener runs",
+    async (order, events) => {
+      const rule = `name => ({ create() {
+        appendFileSync("events.txt", "create " + name + "\\n");
+        return { Program() { appendFileSync("events.txt", "listen " + name + "\\n"); } };
+      } })`;
+      const files = {
+        ...svelteParser,
+        ...sveltePackage(`(() => {
+          const { appendFileSync } = require("node:fs");
+          return { resid: (${rule})("resid") };
+        })()`),
+        ...eslintTen(true),
+        "a.svelte": "<p></p>\n",
+        "events.txt": "",
+        "eslint.config.mjs": `
+          import { appendFileSync } from "node:fs";
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const rule = ${rule};
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser },
+            plugins: { svelte, local: { rules: { hosted: rule("hosted") } } },
+            rules: ${JSON.stringify(Object.fromEntries(order.map(it => [it, "error"])))} }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], ["events.txt"]);
+      expect(result.files["events.txt"]).toBe(events);
+      expect(result.exitCode).toBe(0);
     },
     timeout,
   );

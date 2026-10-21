@@ -12,7 +12,7 @@ use bun_lint::js_plugin::{
     self, Block, EslintFailure, Processor, Route, read_messages, write_messages,
 };
 use bun_lint::linter::{Again, FileConfig, LintMessage, LintResult, ResolvedConfig, RuleId};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 #[derive(Copy, Clone)]
 struct Text<'t> {
@@ -277,8 +277,8 @@ impl Context<'_, '_> {
     /// is lowered to, and `residual` in ESLint's own `Linter`, merged before the comments of the file are applied. The
     /// processor of eslint-plugin-svelte runs here ([`crate::svelte::processes_here`]); another `processor` is given all of
     /// that. Where the component is not read here as Svelte reads it, ESLint lints it with all its rules, through the
-    /// processor that is configured. `again`: see [`LintOptions::again`]. A rule in the host that [needs
-    /// services](crate::svelte::NeedsServices) on the component joins `residual`, and the component is linted again.
+    /// processor that is configured. `again`: see [`LintOptions::again`]. Where a rule in the host [needs
+    /// services](crate::svelte::NeedsServices) on the component, it is linted again, and ESLint runs all of them.
     ///
     /// [`LintOptions::again`]: bun_lint::linter::LintOptions::again
     pub(crate) fn verify_component_with(
@@ -316,48 +316,42 @@ impl Context<'_, '_> {
         };
         let hand_off =
             (loaded.for_eslint.as_ref()).map(|_| &hand_off as &dyn Fn(&[u8]) -> LintResult);
-        let needs_services = OnceLock::new();
-        let linted = match (residual, processor.filter(|_| !processes_here)) {
+        let mut result = match (residual, processor.filter(|_| !processes_here)) {
             // A fix can make of it a component that is not read here as there: ESLint lints that, as it lints the file.
-            _ if !crate::svelte::is_reproduced(text) => Ok(match hand_off {
+            _ if !crate::svelte::is_reproduced(text) => match hand_off {
                 Some(hand_off) => hand_off(text),
                 None => needs_eslint(),
-            }),
-            (None, _) => self.verify_component(path, text, config, again, None, hand_off),
+            },
+            (None, _) => match self.verify_component(path, text, config, again, None, hand_off) {
+                Ok(linted) => linted,
+                // ESLint has run nothing on the component, and no processor has seen it: ESLint runs the rules of the host
+                // now, under the processor that is configured.
+                Err(NeedsServices) => {
+                    let residual = Residual::with_hosted(None, config);
+                    return self.verify_component_with(
+                        loaded,
+                        path,
+                        text,
+                        config,
+                        Some(&residual),
+                        again,
+                    );
+                }
+            },
+            // Beside a residual no rule runs in the host, so none asks for services there.
             (Some(residual), None) => {
                 let lint = lint_with(Fixes::IfRead, true);
                 let residual = Some((residual, &lint as &dyn Fn(&[u8]) -> LintResult));
-                self.verify_component(path, text, config, again, residual, hand_off)
+                (self.verify_component(path, text, config, again, residual, hand_off))
+                    .unwrap_or_default()
             }
-            (Some(residual), Some(processor)) => Ok(self.verify_in_processor(
-                processor,
-                path,
-                text,
-                config,
-                &|fixes, text| {
+            (Some(residual), Some(processor)) => {
+                self.verify_in_processor(processor, path, text, config, &|fixes, text| {
                     let (lint, hand_off) = (lint_with(fixes, true), lint_with(fixes, false));
                     let residual = Some((residual, &lint as &dyn Fn(&[u8]) -> LintResult));
-                    let linted =
-                        self.verify_component(path, text, config, again, residual, Some(&hand_off));
-                    linted.unwrap_or_else(|NeedsServices(rule)| {
-                        let _ = needs_services.set(rule);
-                        LintResult::default()
-                    })
-                },
-            )),
-        };
-        let mut result = match (linted, needs_services.into_inner()) {
-            (Ok(linted), None) => linted,
-            (Err(NeedsServices(rule)), _) | (Ok(_), Some(rule)) => {
-                let residual = Residual::and(residual, config, [&rule]);
-                return self.verify_component_with(
-                    loaded,
-                    path,
-                    text,
-                    config,
-                    Some(&residual),
-                    again,
-                );
+                    (self.verify_component(path, text, config, again, residual, Some(&hand_off)))
+                        .unwrap_or_default()
+                })
             }
         };
         // ESLint and a processor have them whoever reads them.
