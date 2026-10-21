@@ -9924,6 +9924,31 @@ describe.concurrent("hosted component contracts", () => {
     timeout,
   );
 
+  // ESLint checks what `create` returned and reads the listeners outside of what it says of a rule, so it names none. What is
+  // expected is what ESLint 10.11.0 says.
+  test.each([
+    ["whose keys throw", `new Proxy({}, { ownKeys() { throw new Error("keys failure"); } })`, "keys failure"],
+    [
+      "whose descriptors throw",
+      `new Proxy({ Program() {} }, { getOwnPropertyDescriptor() { throw new Error("descriptor failure"); } })`,
+      "descriptor failure",
+    ],
+    [
+      "whose listener throws as it is read",
+      `{ get Program() { throw new Error("getter failure"); } }`,
+      "getter failure",
+    ],
+    ["that are none", "null", "The create() function for rule 'own/probe' did not return an object."],
+  ])(
+    "a rule in the host with listeners %s fails without naming the rule",
+    async (_, listeners, said) => {
+      const result = await lint(fixture("<p />", `create() { return ${listeners}; }`), ["-f", "json", "a.svelte"]);
+      expect(result.stderr).toBe(`error: ${said}\nOccurred while linting <dir>/a.svelte`);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
   test.each([false, true])(
     "an executed rule with no reports leaves its disable unused, fix=%s",
     async fix => {
