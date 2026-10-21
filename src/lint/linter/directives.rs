@@ -82,8 +82,8 @@ fn range_in(outer: &[u8], inner: &[u8]) -> Span {
     Span::new(start as u32, (start + inner.len()).min(outer.len()) as u32)
 }
 
-/// Where `part`, a slice of the comment value `value`, is in the file: `value` is `value_span` of it. The value can be held
-/// elsewhere than the text of the file: [`File::slice`].
+/// The file span of `part`, a slice of the comment value `value`, whose span is `value_span`. The value can live
+/// outside the file's text: [`File::slice`].
 fn span_in_value(value: &[u8], value_span: Span, part: &[u8]) -> Span {
     let start = (part.as_ptr().addr())
         .saturating_sub(value.as_ptr().addr())
@@ -95,14 +95,13 @@ fn span_in_value(value: &[u8], value_span: Span, part: &[u8]) -> Span {
     )
 }
 
-/// The rules that the comments `/* eslint .. */` of `text` turn on, by the names that the comments give them, for who has to
-/// know them before the text is parsed. Every `/*` is taken for the start of a comment, so that what is not one, in a
-/// string or in markup, counts too.
+/// The rules that `/* eslint .. */` comments in `text` turn on, by the names the comments use, for callers that need
+/// them before the text is parsed. Every `/*` counts as a comment start, so ones inside strings or markup count too.
 pub fn rules_turned_on_in_comments(text: &[u8]) -> Vec<Vec<u8>> {
     rules_in_comments(text, false)
 }
 
-/// The rules that the comments `/* eslint .. */` of `text` configure in any way, also those that they turn off: see
+/// The rules that `/* eslint .. */` comments in `text` configure in any way, including the ones they turn off: see
 /// [`rules_turned_on_in_comments`].
 pub fn rules_configured_in_comments(text: &[u8]) -> Vec<Vec<u8>> {
     rules_in_comments(text, true)
@@ -110,7 +109,7 @@ pub fn rules_configured_in_comments(text: &[u8]) -> Vec<Vec<u8>> {
 
 fn rules_in_comments(text: &[u8], with_off: bool) -> Vec<Vec<u8>> {
     let mut names = Vec::new();
-    // The first `*/` behind the last `/*`.
+    // The first `*/` after the last `/*`.
     let mut end = 0;
     let mut from = 0;
     while let Some(at) = strings::index_of(text.get(from..).unwrap_or_default(), b"/*") {

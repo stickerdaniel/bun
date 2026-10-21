@@ -186,8 +186,8 @@ plugins! {
     BunTest: ["bun:test"], Always, Whole;
     /// `prettier/prettier`
     Prettier: ["prettier"], Replaces(Some("eslint-plugin-prettier"), "5.5.6"), Whole;
-    /// `svelte/no-at-html-tags`. They answer for those of eslint-plugin-svelte on the components that are linted here, whatever
-    /// the configuration calls the plugin: see the driver's `svelte.rs`.
+    /// `svelte/no-at-html-tags`. They replace eslint-plugin-svelte's rules on natively linted components, whatever name
+    /// the config gives the plugin: see the driver's `svelte.rs`.
     Svelte: ["svelte"], Here, Part;
     /// `json/no-duplicate-keys`
     Json: ["json"], Languages("@eslint/json", "2.1.1"), Whole;
@@ -412,7 +412,7 @@ bitflags::bitflags! {
 pub enum When {
     /// Before any node, rule by rule: an oxlint rule's `run_once`, or [`Meta::reports_on_creation`].
     Once,
-    /// In a listener called on entering a node. Longer nodes come first. On one node, the listeners by their selectors
+    /// In a listener called on entering a node. Longer nodes come first. On one node, listeners are ordered by selector
     /// ([`Report::by_selector`](crate::context::Report::by_selector)).
     Entering,
     /// [`Report::shorter_first`](crate::context::Report::shorter_first)
@@ -423,7 +423,7 @@ pub enum When {
     LeavingCodePath,
     /// [`Meta::reports_at_the_end`]
     AtTheEnd,
-    /// When the code path of the program ends, which ESLint has after every listener of `Program:exit`.
+    /// When the program's code path ends, which ESLint does after every `Program:exit` listener.
     AfterTheEnd,
     /// After everything else, longer nodes first. This is for tsgolint's reports.
     Last,
@@ -452,9 +452,9 @@ pub struct Meta {
     pub(crate) with_types: Option<&'static str>,
     /// The rule looks at several files. See [`modules`](crate::modules).
     pub needs_modules: bool,
-    /// It leaves the processor of its plugin what disables messages, which that removes from all that is reported about the
-    /// file: eslint-plugin-svelte's `comment-directive` and `system`. Where the file is linted again for the rules that need
-    /// modules, it runs again with them.
+    /// True if it leaves its plugin's processor the directives that disable messages, which the processor then removes
+    /// from all the file's reports: eslint-plugin-svelte's `comment-directive` and `system`. If the file is linted
+    /// again for the rules that need modules, it runs again with them.
     pub feeds_processor: bool,
     /// The rule is a port of oxlint's version, not of the ESLint plugin's, so the messages, locations, fixes and options are
     /// oxlint's. It doesn't exist with an ESLint config. The project's installed package runs there instead.
@@ -570,9 +570,9 @@ impl Meta {
         self.requires_types || self.uses_types
     }
 
-    /// A rule of eslint-plugin-svelte that [uses types](Meta::uses_types). On a component whose configuration makes a program
-    /// of TypeScript it runs on the file of the program that types are checked in, and not on the program that the other rules
-    /// see ([`File::has_types_elsewhere`](crate::ast::File::has_types_elsewhere)).
+    /// True for an eslint-plugin-svelte rule that [uses types](Meta::uses_types). On a component whose config creates a
+    /// TypeScript program, it runs on the type-checked program's file instead of the program the other rules see
+    /// ([`File::has_types_elsewhere`](crate::ast::File::has_types_elsewhere)).
     pub const fn runs_where_types_are(&self) -> bool {
         self.uses_types && matches!(self.plugin, Plugin::Svelte)
     }
@@ -588,7 +588,7 @@ impl Meta {
         self
     }
 
-    /// It runs again where the file is linted again for the rules that need modules.
+    /// True if it runs again when the file is linted again for the rules that need modules.
     pub(crate) const fn runs_again(&self) -> bool {
         self.needs_modules || self.feeds_processor
     }
@@ -748,10 +748,10 @@ pub trait Rule: Send + Sync + Sized + 'static {
     fn number_literal<'a>(&self, _literal: Literal<'a>, _cx: &mut Cx<'a, Self>) {}
     /// Every node of one of these kinds. For a rule whose kinds depend on its options.
     fn node<'a>(&self, _node: Node<'a>, _cx: &mut Cx<'a, Self>) {}
-    /// Every node of one of these kinds of the component of Svelte that the file is the program of
-    /// ([`File::svelte`](crate::ast::File::svelte)). Not in the order of the text either: a rule that needs it keeps the nodes in
-    /// its state and goes through them in [`Rule::finish`], by [`SvelteNode::id`], which is that order. What it reports is in the
-    /// places of the component: see [`Domain`](crate::span::Domain).
+    /// Every node of one of these kinds in the Svelte component whose program the file is
+    /// ([`File::svelte`](crate::ast::File::svelte)). Not in text order either: a rule that needs that order keeps the
+    /// nodes in its state and goes through them in [`Rule::finish`] by [`SvelteNode::id`], which follows text order.
+    /// Its reports are in component positions: see [`Domain`](crate::span::Domain).
     fn svelte_node<'a>(&self, _node: SvelteNode<'a>, _cx: &mut Cx<'a, Self>) {}
 
     // These run after all rules' methods above, in source order.
@@ -1079,13 +1079,12 @@ impl On {
     const TYPES: usize = On::STMTS + StmtTag::COUNT;
     const PATS: usize = On::TYPES + TypeTag::COUNT;
     pub(crate) const SORTS: usize = On::PATS + PatTag::COUNT;
-    /// The row for rules that listen to the nodes of a Svelte component.
+    /// The row for rules that listen to a Svelte component's nodes.
     pub(crate) const SVELTE: usize = On::SORTS + 12;
     /// The row for rules that are started regardless of what a file contains.
     pub const ALWAYS: usize = On::SVELTE + 1;
     /// Things a file can have or lack: one row per kind of expression, operator, statement, type and pattern, in this
-    /// order, one per sort from `optional_chains` to `export_specs`, one for the nodes of a component, and
-    /// [`On::ALWAYS`].
+    /// order, one per sort from `optional_chains` to `export_specs`, one for a component's nodes, and [`On::ALWAYS`].
     pub const ROWS: usize = On::ALWAYS + 1;
 
     /// The rows this `On` selects, as pairs of a starting row and a bitmask of the rows from there on.

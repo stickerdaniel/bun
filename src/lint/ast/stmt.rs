@@ -417,7 +417,7 @@ impl<'a> Stmt<'a> {
             StmtTag::Fn | StmtTag::Module => true,
             _ => false,
         };
-        // What the view of the file has as glue is not written.
+        // What the file's view has as glue isn't source text.
         let is_written = |at: u32| self.file.view().is_none_or(|view| !view.is_glue(at));
         (is_terminated
             && self.file.hir.text.get(end.wrapping_sub(1) as usize) == Some(&b';')
@@ -552,8 +552,8 @@ impl<'a> Stmt<'a> {
             .map(|parent| Stmt::new(self.file, parent))
     }
 
-    /// Whether svelte-eslint-parser has it as a `SvelteReactiveStatement`, `label` and `body` of which are those of a
-    /// `Labeled`: a `$:` statement at the top level of the scripts of a component. No listener is called with it.
+    /// True if svelte-eslint-parser has it as a `SvelteReactiveStatement`, whose `label` and `body` are a `Labeled`'s:
+    /// a `$:` statement at the top level of a component's scripts. No listener is called with it.
     pub fn is_svelte_reactive(self) -> bool {
         let view = self.file.view();
         view.is_some_and(|it| it.is_retyped(self.span().start))

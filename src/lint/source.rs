@@ -236,8 +236,8 @@ impl<S: std::ops::Deref<Target = [u32]>> LineStarts<S> {
     }
 }
 
-/// Lines and columns of a file that is not what is linted, as ESLint counts them: in UTF-16 code units from 1, without a
-/// byte order mark. For a component of Svelte, which is linted as the program that it is lowered to.
+/// Lines and columns of a file other than the linted one, as ESLint counts them: in UTF-16 code units from 1, without a
+/// byte order mark. For a Svelte component, which is linted as the program it's lowered to.
 pub struct Places<'t> {
     pub text: &'t [u8],
     lines: LineStarts<std::borrow::Cow<'t, [u32]>>,
@@ -248,7 +248,7 @@ impl<'t> Places<'t> {
         Places::with_starts(text, Places::starts_of(text).into())
     }
 
-    /// Of `text`, whose lines start at `starts`: [`Places::starts_of`].
+    /// For `text`, whose lines start at `starts`: [`Places::starts_of`].
     pub fn with_starts(text: &'t [u8], starts: std::borrow::Cow<'t, [u32]>) -> Places<'t> {
         Places {
             text,
@@ -259,7 +259,7 @@ impl<'t> Places<'t> {
         }
     }
 
-    /// Where the lines of `text` start, for [`Places::with_starts`].
+    /// The line starts of `text`, for [`Places::with_starts`].
     pub fn starts_of(text: &[u8]) -> Vec<u32> {
         let breaks = LineBreaks::EcmaScript;
         breaks.starts(text, breaks.is_plain(text))
@@ -272,7 +272,7 @@ impl<'t> Places<'t> {
         }
     }
 
-    /// The line and the column of `offset`.
+    /// The line and column of `offset`.
     pub fn position(&self, offset: u32) -> (u32, u32) {
         let offset = offset.min(self.text.len() as u32);
         let (line, start) = self.lines.line_at(offset);
@@ -284,8 +284,8 @@ impl<'t> Places<'t> {
         (line, bun_core::strings::utf8_decoded_len_utf16(between) + 1)
     }
 
-    /// The offset of a line and a column. The column between the two UTF-16 code units of a character is its offset plus 2, as
-    /// in [`File::offset`].
+    /// The offset of a line and column. A column between a character's two UTF-16 code units maps to its offset plus 2,
+    /// as in [`File::offset`].
     pub fn offset(&self, line: u32, column: u32) -> u32 {
         let Some(start) = self.lines.start_of(line) else {
             return self.text.len() as u32;

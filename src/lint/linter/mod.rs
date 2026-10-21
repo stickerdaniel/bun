@@ -128,8 +128,8 @@ pub struct LintOptions<'o> {
     pub js_plugins: Option<&'o js_plugin::Host<'o>>,
     /// For [`Host::run_on_block`](js_plugin::Host::run_on_block).
     pub parse_again: Option<&'o js_plugin::ParseAgain<'o>>,
-    /// The file is being linted a second time, only for the rules that look at several files, and those that feed the
-    /// processor of a plugin ([`Meta::runs_again`](crate::rule::Meta::runs_again)).
+    /// Set if the file is being linted a second time, only for the rules that look at several files, and the ones that
+    /// feed a plugin's processor ([`Meta::runs_again`](crate::rule::Meta::runs_again)).
     pub again: Option<Again<'o>>,
     /// The length of the prefix of the file's path that is ESLint's `physicalFilename`, if that isn't the whole path.
     /// In that case this is a block that a processor extracted from that file.
@@ -137,18 +137,18 @@ pub struct LintOptions<'o> {
     /// `false` if `options.respectEslintDisableDirectives` in an `.oxlintrc.json` is `false`. Then only comments that
     /// start with `oxlint` count.
     pub respects_eslint_comments: bool,
-    /// The file is a program that was made of another one, a component of Svelte, and this says which of what the rules
-    /// report is about code that was made up and not written. That is dropped before the comments of the file are applied, so
-    /// it neither shows nor uses an `eslint-disable`.
+    /// Set if the file is a program built from another file, a Svelte component. It says which reports are about
+    /// synthesized code rather than source text. Those are dropped before the file's comments are applied, so they're
+    /// neither shown nor use up an `eslint-disable`.
     pub is_synthetic: Option<&'o (dyn Fn(Span) -> bool + Sync)>,
-    /// The rules that do not run here on the file ran in ESLint's own `Linter`, and this is what they reported, without what
-    /// comments did to it. It is merged with what the rules here report before the comments of the file are applied to all of
-    /// it, so the rules of JavaScript plugins and those that need types count as having run.
+    /// The reports of the rules that don't run natively on the file but ran in ESLint's own `Linter`, before comments
+    /// were applied. They're merged with the native rules' reports before the file's comments are applied to all of
+    /// them, so the JavaScript plugin rules and the rules that need types count as having run.
     ///
-    /// This is the one place where messages of every origin meet: those of the rules here in the linted text, those of the rules
-    /// of a component in the component ([`Domain::Original`](crate::span::Domain::Original)), and these, each in the domain that
-    /// it says, where those in the component have their [anchor](LintMessage::anchor). The comments are applied to all of them at
-    /// once, and only then is a comment that applies to none reported.
+    /// This is the one place where messages of every origin meet: the native rules' messages in the linted text, a
+    /// component's rules' messages in the component ([`Domain::Original`](crate::span::Domain::Original)), and these,
+    /// each in its own domain, where the ones in the component have their [anchor](LintMessage::anchor). The comments
+    /// are applied to all of them at once, and only then is a comment that applies to none of them reported.
     pub residual: Option<&'o [LintMessage]>,
 }
 
@@ -205,28 +205,28 @@ pub struct LintResult {
     /// that its schema accepts ([`Rule::validate`](crate::rule::Rule::validate)), or a JavaScript plugin's rule throws.
     /// The rest of the result is then empty.
     pub thrown: Option<Vec<u8>>,
-    /// When ESLint's own `Linter` threw [`thrown`](Self::thrown), where its worker knows.
+    /// When ESLint's own `Linter` threw [`thrown`](Self::thrown), if its worker knows.
     pub thrown_while: Option<ThrownWhile>,
     /// [`File::known_line_starts`], for the caller to keep.
     pub line_starts: Option<Vec<u32>>,
     /// With an oxlint config that has a rule for which the file may be linted again: each rule message's position in
     /// oxlint's run, indexed by [`LintMessage::reported`] minus 1.
     pub run_keys: Vec<(u64, u128)>,
-    /// What the processor of the file's plugin has removed from what is reported. Where the file is linted again for the
-    /// rules that need modules ([`Again`]), it is reported again, so that the processor removes it from all that is reported.
+    /// The reports the file's plugin processor removed. If the file is linted again for the rules that need modules
+    /// ([`Again`]), they're reported again so the processor removes them from the complete set.
     pub processed: Vec<LintMessage>,
     /// Number of syntax errors in the file that didn't prevent linting. [`verify_and_fix`] reverts fixes that add one.
     /// The code that applies fixes adds the [`redeclarations`] to it.
     pub tolerated_errors: usize,
 }
 
-/// When ESLint threw what it threw as it linted a file with a few of the rules.
+/// When ESLint threw while linting a file with a subset of the rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThrownWhile {
-    /// It was setting up the rule with this id: making it, or reading the listeners that it made. It makes the rules in the
-    /// order of the configuration, so those after it were not made.
+    /// It was setting up the rule with this id: creating it, or reading the listeners it returned. It creates the rules
+    /// in config order, so the ones after it weren't created.
     SettingUp(Box<[u8]>),
-    /// Every rule was set up: ESLint was parsing the keys of the listeners as selectors, or calling the listeners.
+    /// Every rule was set up: ESLint was parsing the listener keys as selectors, or calling the listeners.
     AfterSetUp,
 }
 
@@ -753,7 +753,7 @@ impl<S: RuleSet> Linter<S> {
                 ..LintResult::default()
             };
         }
-        // Rules that need types are skipped when there are none, unless they have run in ESLint.
+        // Rules that need types are skipped when there are none, unless they ran in ESLint.
         let skips_typed_rules =
             file.types.is_none() && ignores_skipped_rules && options.residual.is_none();
         if skips_typed_rules && is_plain {
@@ -863,7 +863,7 @@ impl<S: RuleSet> Linter<S> {
         }
         // A rule that has nothing to listen for in the file isn't started.
         if !is_plain {
-            // They have run in the program of the types, and count as having run here.
+            // They ran in the typed program, and count as having run here.
             let runs_elsewhere = |it: &Running<S>| {
                 file.has_types_elsewhere() && it.entry.meta.runs_where_types_are()
             };
@@ -926,7 +926,7 @@ impl<S: RuleSet> Linter<S> {
         file.sink.wants_help.set(options.wants_help);
         file.sink.drops_messages.set(!options.wants_messages);
         (file.sink.drops_fix_texts).set(!options.wants_fix_texts);
-        // What `merges` and `keeps_keys` read below.
+        // What `merges` and `keeps_keys` below read.
         let notes_listeners =
             options.residual.is_some() || options.again.is_some() || prepared.needs_modules;
         file.sink.notes_listeners.set(notes_listeners);
@@ -979,7 +979,7 @@ impl<S: RuleSet> Linter<S> {
                 }
             }
         }
-        // What the rules of a component report is in the component, where nothing is made up.
+        // A component's rules report in the component, where nothing is synthesized.
         if let Some(is_synthetic) = options.is_synthetic {
             diagnostics.retain(|it| it.domain == Domain::Original || !is_synthetic(it.span));
         }
@@ -1051,12 +1051,12 @@ impl<S: RuleSet> Linter<S> {
         }
         let optional_locator = wants_positions.then_some(&locator);
         let component = std::cell::OnceCell::new();
-        // Where ESLint has what the rules here report among what the rules that only it runs report at the same place, and among
-        // what was reported before the file is linted again.
+        // Where ESLint has the native rules' reports among the reports at the same position from the rules that only it
+        // runs, and among the reports from before the file is linted again.
         let merges = (options.residual.is_some() || options.again.is_some())
             && wants_positions
             && !in_run_order;
-        // What the file is linted again for comes among what is reported now.
+        // The reports the file is linted again for are ordered among the current ones.
         let keeps_keys = wants_positions && !in_run_order && prepared.needs_modules;
         let before_native = problems.len();
         let mut native_keys = Vec::new();
@@ -1213,7 +1213,7 @@ impl<S: RuleSet> Linter<S> {
                 problems.retain(|it| !it.rule_id.as_ref().is_some_and(runs_as_js_rule_in_oxlint));
             }
         }
-        // What was reported before is in ESLint's order, and in it what the rules that only it runs reported.
+        // The earlier reports are in ESLint's order, including the reports of the rules that only it runs.
         if merges && before_previous < before_js {
             let native = before_native..before_native + native_keys.len();
             merge_with_residual(
@@ -1311,15 +1311,15 @@ impl<S: RuleSet> Linter<S> {
     }
 }
 
-/// Puts the messages at `residual` of `problems`, what the rules that only ESLint runs reported, in among those at `native`, what
-/// the rules here reported, which are in [`runner::sorted`](crate::runner::sorted)'s order. ESLint sorts the messages of a file by
-/// line and column alone, which leaves those that start at one place in the order of its traversal, whatever rule reported them:
-/// on entering a node before on leaving it, the outer node first on entering and last on leaving, the listeners of one node in the
-/// order of their selectors and of the rules in the configuration. So at one place each message of the residual comes after the
-/// native ones that ESLint would have reported before it by [`Order`](crate::runner::Order), from what it was
-/// [reported on](LintMessage::reported_on) and where its rule is in the configuration, and what each native one was reported on
-/// ([`listener_key`](crate::runner::listener_key)): both in the places of the file. A message without that comes first, as
-/// before. Each origin keeps its own order. The messages end up at the end of `native`.
+/// Merges the messages at `residual` in `problems`, from the rules that only ESLint runs, into the ones at `native`,
+/// from the native rules, which are in [`runner::sorted`](crate::runner::sorted)'s order. ESLint sorts a file's
+/// messages by line and column only, which leaves messages that start at one position in traversal order, whichever
+/// rule reported them: on entering a node before on leaving it, the outer node first on entering and last on leaving,
+/// and one node's listeners in selector order and then config rule order. So at one position each residual message
+/// comes after the native ones ESLint would have reported before it by [`Order`](crate::runner::Order), based on what
+/// it was [reported on](LintMessage::reported_on) and its rule's position in the config, and what each native one was
+/// reported on ([`listener_key`](crate::runner::listener_key)), both in file positions. A message without that
+/// information comes first, as before. Each origin keeps its own order. The messages end up at the end of `native`.
 fn merge_with_residual(
     problems: &mut Vec<LintMessage>,
     residual: std::ops::Range<usize>,
@@ -1328,7 +1328,7 @@ fn merge_with_residual(
     config: &ResolvedConfig,
 ) {
     use crate::runner::{Order, Visit};
-    // Those that are shown, then those that comments suppress.
+    // The shown messages, then the ones comments suppress.
     if let Some(of_residual) = problems.get_mut(residual.clone()) {
         LintMessage::sort_in_linted(of_residual);
     }
@@ -1338,7 +1338,7 @@ fn merge_with_residual(
         return;
     };
     let unconfigured = 2 * config.rules.len() as u64 + 2;
-    // Of the message at `r` of the residual.
+    // For the residual message at index `r`.
     let visit_of = |r: usize| {
         let it = of_residual.get(r)?;
         let reported_on = it.reported_on.as_ref()?;
@@ -1359,8 +1359,8 @@ fn merge_with_residual(
         };
         Some((visit, rank))
     };
-    // Where the nodes are in each other only one side knows, neither says it; the same for the key of the listener, whose text
-    // then decides nothing.
+    // If only one side knows how the nodes nest, neither uses it. Likewise, the listener key's text only decides if
+    // both sides have a key.
     let comes_before = |(a, a_rank): (Visit<'_>, u64), (b, b_rank): (Visit<'_>, u64)| {
         let knows = a.nesting.is_some() && b.nesting.is_some();
         let a = Visit {
@@ -1405,7 +1405,7 @@ fn merge_with_residual(
     let start = residual.start;
     let mut taken: Vec<Option<LintMessage>> =
         (problems.drain(start..native.end)).map(Some).collect();
-    // What is between the two stays before them.
+    // The messages between the two stay before them.
     let order = (residual.end..native.start).chain(merged);
     let placed: Vec<LintMessage> = order
         .filter_map(|at| taken.get_mut(at - start)?.take())
@@ -1413,8 +1413,8 @@ fn merge_with_residual(
     problems.splice(start..start, placed);
 }
 
-/// What [`merge_with_residual`] knows of a message of a rule here: what it was reported on, the key of the listener, and the place
-/// of the rule in the configuration.
+/// What [`merge_with_residual`] knows about a native rule's message: what it was reported on, the listener's key, and
+/// the rule's position in the config.
 type NativeKey = (
     crate::runner::Visit<'static>,
     Option<Cow<'static, [u8]>>,
@@ -1553,7 +1553,7 @@ fn js_failure(
     )
 }
 
-/// What becomes of `failure` of a rule of a JavaScript plugin that has run on `path` outside of the linter, as `rule`: see
+/// What happens to `failure`, from a JavaScript plugin rule that ran on `path` outside the linter, as `rule`: see
 /// [`js_failure`].
 pub fn js_plugin_failure(
     failure: &js_plugin::Failure,

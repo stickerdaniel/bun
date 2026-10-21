@@ -1,27 +1,31 @@
-//! A component of Svelte as svelte-eslint-parser 1.9 presents it (`ast/html.d.ts`): its nodes, each with its kind, where it is in
-//! the component, its parent and its children in the order of the visitor keys (`visitor-keys.js`), and the code in them. The
-//! rules of `svelte/*` read it ([`Rule::svelte_node`](crate::rule::Rule::svelte_node)), and report in the places of the
-//! component ([`Domain::Original`](crate::span::Domain::Original)).
+//! A Svelte component as svelte-eslint-parser 1.9 presents it (`ast/html.d.ts`): its nodes, each with its kind, its
+//! position in the component, its parent, its children in visitor-key order (`visitor-keys.js`), and the code inside
+//! them. `svelte/*` rules read it ([`Rule::svelte_node`](crate::rule::Rule::svelte_node)) and report in component
+//! positions ([`Domain::Original`](crate::span::Domain::Original)).
 //!
-//! The driver makes it of the tree of the formatter's parser of Svelte, once for each text that is linted: what a fix makes of the
-//! component has another one. Nothing in it is of the program that the component is lowered to. The code in it is linked to the
-//! nodes of a program by the file of that program ([`File::svelte_code`]), so that each program has its own links: the one that
-//! rules see, and another one that types are checked in.
+//! The driver builds it from the formatter's Svelte parser tree, once per linted text: a fix produces a component with
+//! a new one. Nothing in it belongs to the program the component is lowered to. Its code is linked to a program's nodes
+//! through that program's file ([`File::svelte_code`]), so each program has its own links: the one rules see, and the
+//! type-checked one.
 //!
 //! | svelte-eslint-parser | here |
 //! | --- | --- |
 //! | `node.type` | [`SvelteNode::tag`] |
 //! | `node.kind` (`html`, `raw`, `await-then`, `Binding`, ..) | [`SvelteNode::kind`], a [`SvelteKind`] |
-//! | `selfClosing`, `shorthand`, `boolean`, `elseif`, `awaitThen`, `awaitCatch`, `context="module"` | [`SvelteNode::has`] |
-//! | `node.parent` | [`SvelteNode::parent`]. Of the code of a node, [`File::svelte_owner`] |
+//! | `selfClosing`, `shorthand`, `boolean`, `elseif`, `awaitThen`, `awaitCatch`, `context="module"` |
+//! [`SvelteNode::has`] |
+//! | `node.parent` | [`SvelteNode::parent`]. For a node's code, [`File::svelte_owner`] |
 //! | a child: `startTag`, `children`, `else`, .. | [`SvelteNode::child`], [`SvelteNode::nodes`], by [`Role`] |
-//! | an expression, a pattern, a declaration | [`Code`], [`SvelteNode::code`]. In the program: [`Code::node`], [`Code::roots`] |
-//! | `{#if`, `{:else}`, `{/if}` and the like, which are no nodes | [`SvelteNode::part`] |
-//! | `getScope(node)` of a block | [`File::svelte_scope_owner`], [`File::svelte_binding`] |
-//! | `getShared(filename)` of eslint-plugin-svelte | [`File::svelte_shared`] |
-//! | `getSvelteContext(context)` of eslint-plugin-svelte, for `meta.conditions` | [`File::svelte_context`], [`File::svelte_runes`] |
+//! | an expression, a pattern, a declaration | [`Code`], [`SvelteNode::code`]. In the program: [`Code::node`],
+//! [`Code::roots`] |
+//! | `{#if`, `{:else}`, `{/if}` and the like, which aren't nodes | [`SvelteNode::part`] |
+//! | a block's `getScope(node)` | [`File::svelte_scope_owner`], [`File::svelte_binding`] |
+//! | eslint-plugin-svelte's `getShared(filename)` | [`File::svelte_shared`] |
+//! | eslint-plugin-svelte's `getSvelteContext(context)`, for `meta.conditions` | [`File::svelte_context`],
+//! [`File::svelte_runes`] |
 //! | `SvelteReactiveStatement` | a `Labeled` with [`Stmt::is_svelte_reactive`](crate::ast::Stmt::is_svelte_reactive) |
-//! | `scopeManager` of svelte-eslint-parser: its variables, definitions and references | [`File::svelte_variables`], [`variables`] |
+//! | svelte-eslint-parser's `scopeManager`: its variables, definitions and references | [`File::svelte_variables`],
+//! [`variables`] |
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -36,11 +40,11 @@ use crate::semantic::{Scope, Symbol};
 use crate::source::Places;
 use crate::span::{Domain, Span, Spanned};
 
-/// `globalsForSvelte` of svelte-eslint-parser: what it declares in the global scope of every component.
+/// svelte-eslint-parser's `globalsForSvelte`: what it declares in every component's global scope.
 pub const SVELTE_GLOBALS: [&str; 3] = ["$$slots", "$$props", "$$restProps"];
 
-/// `globalsForRunes` of svelte-eslint-parser, in its order: what it declares in the global scope of a component where Svelte
-/// has runes.
+/// svelte-eslint-parser's `globalsForRunes`, in its order: what it declares in the global scope of a component whose
+/// Svelte has runes.
 pub const RUNES: [&str; 7] = [
     "$state",
     "$derived",
@@ -51,7 +55,7 @@ pub const RUNES: [&str; 7] = [
     "$host",
 ];
 
-/// The kinds of node of svelte-eslint-parser that a component has outside of its code: `type` without `Svelte`.
+/// svelte-eslint-parser's node kinds that a component has outside its code: `type` without `Svelte`.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub enum SvelteTag {
@@ -97,7 +101,7 @@ pub enum SvelteTag {
 impl SvelteTag {
     pub const COUNT: usize = SvelteTag::FunctionBindingsExpression as usize + 1;
 
-    /// By their numbers.
+    /// Indexed by their numbers.
     pub const ALL: [SvelteTag; SvelteTag::COUNT] = {
         use SvelteTag::*;
         [
@@ -140,12 +144,12 @@ impl SvelteTag {
         ]
     };
 
-    /// `node.type` of svelte-eslint-parser.
+    /// svelte-eslint-parser's `node.type`.
     pub const fn type_name(self) -> &'static str {
         self.names().0
     }
 
-    /// The key of a listener that ESLint calls on leaving such a node.
+    /// The key of a listener ESLint calls when leaving such a node.
     pub(crate) const fn exit_name(self) -> &'static str {
         self.names().1
     }
@@ -201,7 +205,7 @@ impl SvelteTag {
 
 const _: () = assert!(SvelteTag::COUNT <= 64);
 
-/// What a child is to its parent: the visitor key it is under, or for a [part](Child::Part) what it is.
+/// A child's relationship to its parent: the visitor key it's under, or for a [part](Child::Part), what it is.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     Body,
@@ -229,16 +233,16 @@ pub enum Role {
     Params,
     Argument,
     Expressions,
-    /// A part: a modifier of a directive, `once` of `on:click|once`.
+    /// A part: a directive's modifier, the `once` of `on:click|once`.
     Modifier,
-    /// A part: the tag that opens a block, `{#if a}`, or a clause of it, `{:else}`, `{:then v}`.
+    /// A part: the tag that opens a block, `{#if a}`, or one of its clauses, `{:else}`, `{:then v}`.
     OpenTag,
-    /// A part: the tag that closes a block, `{/if}`. An `{:else if}` has that of the block that it is in.
+    /// A part: the tag that closes a block, `{/if}`. An `{:else if}` has the one of its enclosing block.
     CloseTag,
 }
 
 impl Role {
-    /// The visitor key, for a role that is one.
+    /// The visitor key, for a role that has one.
     pub const fn key(self) -> Option<&'static str> {
         Some(match self {
             Role::Body => "body",
@@ -272,68 +276,69 @@ impl Role {
 }
 
 bitflags::bitflags! {
-    /// The flags of svelte-eslint-parser's nodes, each of the kinds that have it.
+    /// svelte-eslint-parser's node flags, each for the kinds that have it.
     #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
     pub struct SvelteFlags: u16 {
-        /// `selfClosing` of a start tag: `<a />`.
+        /// A start tag's `selfClosing`: `<a />`.
         const SELF_CLOSING = 1 << 0;
-        /// `shorthand` of a directive or a style directive: `class:a`, `style:color`.
+        /// A directive's or style directive's `shorthand`: `class:a`, `style:color`.
         const SHORTHAND = 1 << 1;
-        /// `boolean` of an attribute: `<input disabled>`.
+        /// An attribute's `boolean`: `<input disabled>`.
         const BOOLEAN = 1 << 2;
-        /// `elseif` of an if block or an else block.
+        /// An if block's or else block's `elseif`.
         const ELSE_IF = 1 << 3;
-        /// `awaitThen` of a then block: `{#await p then v}`.
+        /// A then block's `awaitThen`: `{#await p then v}`.
         const AWAIT_THEN = 1 << 4;
-        /// `awaitCatch` of a catch block: `{#await p catch e}`.
+        /// A catch block's `awaitCatch`: `{#await p catch e}`.
         const AWAIT_CATCH = 1 << 5;
         /// A script with `context="module"` or `module`.
         const MODULE = 1 << 6;
-        /// `intro` and `outro` of a transition: `in:`, `out:`, `transition:`.
+        /// A transition's `intro` and `outro`: `in:`, `out:`, `transition:`.
         const INTRO = 1 << 7;
         const OUTRO = 1 << 8;
     }
 }
 
-/// What code is: what it is parsed as in the program.
+/// A piece of code's kind: what it's parsed as in the program.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum CodeKind {
     Expression,
-    /// A binding pattern, with its type annotation: the context of an `{#each}`, the value of a `{:then}`, a `let:`.
+    /// A binding pattern, with its type annotation: an `{#each}`'s context, a `{:then}`'s value, a `let:`.
     Pattern,
     Identifier,
-    /// What is between the parentheses of a snippet.
+    /// The text between a snippet's parentheses.
     Parameters,
     /// The declarator of `{@const a = 1}`.
     Declarator,
     /// A statement: `{let a = 1}`.
     Declaration,
-    /// The statements of a script.
+    /// A script's statements.
     Statements,
-    /// A type parameter of `generics`, which the program has in aliases: its name, its constraint and its default.
+    /// A type parameter of `generics`, which the program has as aliases: its name, its constraint and its default.
     TypeParameters,
 }
 
-/// The number of a node of a component, from 0 for the `Program`, in the order of the text: the same for each text.
+/// The index of a component node, from 0 for the `Program`, in text order. It's the same for each text.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SvelteId(pub u32);
 
-/// The number of a piece of code of a component, in the order of the text.
+/// The index of a piece of a component's code, in text order.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct CodeId(pub u32);
 
-/// A child of a node.
+/// A node's child.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Child {
     Node(SvelteId),
     Code(CodeId),
-    /// Where something is that is no node: [`Role::Modifier`], [`Role::OpenTag`], [`Role::CloseTag`].
+    /// The span of something that isn't a node: [`Role::Modifier`], [`Role::OpenTag`], [`Role::CloseTag`].
     Part(Span),
 }
 
 const NONE: u32 = u32::MAX;
 
-/// `kind` of a node of svelte-eslint-parser: of an element, a mustache tag, an await block, a directive or a special directive.
+/// svelte-eslint-parser's `kind` of a node: an element, a mustache tag, an await block, a directive or a special
+/// directive.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum SvelteKind {
     /// A node without a `kind`.
@@ -387,7 +392,7 @@ impl SvelteKind {
     }
 }
 
-/// What a component is to SvelteKit where it is a route: `getSvelteKitFileTypeFromFilePath` of eslint-plugin-svelte.
+/// What a component is to SvelteKit if it's a route: eslint-plugin-svelte's `getSvelteKitFileTypeFromFilePath`.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum KitFileType {
     /// `+page.svelte`
@@ -421,20 +426,21 @@ struct CodeData {
     role: Role,
 }
 
-/// What eslint-plugin-svelte's `getSvelteContext` says about the file of a component, apart from the runes that the code has:
-/// [`File::svelte_runes`]. Its rules run where one of their `meta.conditions` holds.
+/// What eslint-plugin-svelte's `getSvelteContext` says about a component's file, apart from the runes in its code
+/// ([`File::svelte_runes`]). Its rules run where one of their `meta.conditions` holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SvelteContext {
-    /// The major version of the `svelte/compiler` that eslint-plugin-svelte imports: `"3/4"` for 3 and 4, else `"5"` and so on.
+    /// The major version of the `svelte/compiler` that eslint-plugin-svelte imports: `"3/4"` for 3 and 4, otherwise
+    /// `"5"` and so on.
     pub svelte_version: Option<Box<str>>,
-    /// `VERSION` of that `svelte/compiler`: the version of its package, `"5.25.0"`. `None` where it has none.
+    /// That `svelte/compiler`'s `VERSION`, its package version, like `"5.25.0"`. `None` if it has none.
     pub compiler_version: Option<Box<str>>,
-    /// `runes` of `svelteFeatures`, of the Svelte configuration or of `<svelte:options>`. `None`: svelte-eslint-parser
-    /// looks for runes in the code.
+    /// `runes` from `svelteFeatures`, the Svelte config or `<svelte:options>`. `None` if svelte-eslint-parser looks for
+    /// runes in the code.
     pub runes: Option<bool>,
-    /// The major version of SvelteKit: `"2"`, or `"1.0.0-next"` for a prerelease of 1.
+    /// SvelteKit's major version: `"2"`, or `"1.0.0-next"` for a prerelease of 1.
     pub kit_version: Option<Box<str>>,
-    /// What the file is to SvelteKit, if it is a route.
+    /// What the file is to SvelteKit, if it's a route.
     pub kit_file_type: Option<KitFileType>,
 }
 
@@ -445,12 +451,12 @@ pub struct Component {
     nodes: Vec<Data>,
     edges: Vec<Edge>,
     codes: Vec<CodeData>,
-    /// The nodes by their tags: for each tag, where its nodes start in `by_tag`, and one more.
+    /// The nodes grouped by tag: for each tag, the start of its nodes in `by_tag`, plus one end.
     tag_starts: [u32; SvelteTag::COUNT + 1],
     by_tag: Vec<u32>,
-    /// A bit for each tag of which there is a node.
+    /// A bit for each tag that has a node.
     present: u64,
-    /// The numbers of `codes`, by where they start.
+    /// The indices of `codes`, sorted by start.
     codes_by_start: Vec<u32>,
     /// [`Component::values_with`]
     values: std::sync::OnceLock<Box<[Option<Box<[u8]>>]>>,
@@ -459,12 +465,12 @@ pub struct Component {
 }
 
 impl Component {
-    /// The text of the component.
+    /// The component's text.
     pub fn text(&self) -> &[u8] {
         &self.text
     }
 
-    /// Its lines and columns. Where its lines start is looked for once.
+    /// Its lines and columns. Line starts are computed once.
     pub fn places(&self) -> Places<'_> {
         let starts = (self.line_starts).get_or_init(|| Places::starts_of(&self.text).into());
         Places::with_starts(&self.text, std::borrow::Cow::Borrowed(starts))
@@ -491,7 +497,7 @@ impl Component {
         self.nodes.get(id.0 as usize)
     }
 
-    /// The nodes of `tag`, in the order of the text.
+    /// The nodes of `tag`, in text order.
     pub fn ids_of(&self, tag: SvelteTag) -> impl Iterator<Item = SvelteId> + '_ {
         let (start, end) = (
             self.tag_starts[tag as usize] as usize,
@@ -504,7 +510,7 @@ impl Component {
             .map(|&it| SvelteId(it))
     }
 
-    /// The piece of code that `span` is in. Pieces of code are not in each other.
+    /// The piece of code that contains `span`. Pieces of code don't nest.
     pub fn code_at(&self, span: Span) -> Option<CodeId> {
         let index = self.codes_by_start.partition_point(|&it| {
             self.codes
@@ -516,19 +522,19 @@ impl Component {
         (span.end <= code.span.end).then_some(CodeId(id))
     }
 
-    /// The pieces of code, in the order of the text.
+    /// The pieces of code, in text order.
     pub fn codes(&self) -> impl Iterator<Item = (CodeId, Span, CodeKind)> + '_ {
         (self.codes.iter().zip(0..)).map(|(it, at)| (CodeId(at), it.span, it.kind))
     }
 
-    /// Where a piece of code is, of which node it is, and as what.
+    /// A piece of code's span, kind, node, and role in that node.
     pub fn code(&self, id: CodeId) -> Option<(Span, CodeKind, SvelteId, Role)> {
         let it = self.codes.get(id.0 as usize)?;
         Some((it.span, it.kind, it.owner, it.role))
     }
 
-    /// What `make` gives each node, by its number, made the first time that it is asked for: the `value` of a text where it is
-    /// not what is written, for the ESTree of `crate::estree`.
+    /// The value `make` gives each node, indexed by its number, computed on first use: a text's `value` where it
+    /// differs from the source text, for the ESTree in `crate::estree`.
     pub(crate) fn values_with(
         &self,
         make: impl FnOnce(&Component) -> Box<[Option<Box<[u8]>>]>,
@@ -537,16 +543,16 @@ impl Component {
     }
 }
 
-/// Makes a [`Component`]: each node is opened, given what it has, and closed, in the order of the text.
+/// Builds a [`Component`]: each node is opened, filled, and closed, in text order.
 pub struct Builder {
     component: Component,
-    /// The nodes that are open, each with where its children start in `pending`, and the role it has in its parent.
+    /// The open nodes, each with the start of its children in `pending` and its role in its parent.
     open: Vec<(SvelteId, usize, Role)>,
     pending: Vec<Edge>,
 }
 
 impl Builder {
-    /// For the component `text`. It opens the `Program`.
+    /// For the component `text`. Opens the `Program`.
     pub fn new(text: &[u8]) -> Builder {
         let mut builder = Builder {
             component: Component {
@@ -573,7 +579,8 @@ impl Builder {
         builder
     }
 
-    /// A node of `tag` at `span`, which is the next child of the node that is open, as `role`. It is open until [`Builder::close`].
+    /// Opens a node of `tag` at `span` as the open node's next child, in `role`. It stays open until
+    /// [`Builder::close`].
     pub fn open(&mut self, tag: SvelteTag, role: Role, span: Span) -> SvelteId {
         let id = SvelteId(self.component.nodes.len() as u32);
         let parent = self.open.last().map_or(NONE, |it| it.0.0);
@@ -589,14 +596,14 @@ impl Builder {
         id
     }
 
-    /// A node that has no children.
+    /// Adds a node without children.
     pub fn leaf(&mut self, tag: SvelteTag, role: Role, span: Span) -> SvelteId {
         let id = self.open(tag, role, span);
         self.close();
         id
     }
 
-    /// `kind` of the node that is open.
+    /// Sets the open node's `kind`.
     pub fn kind(&mut self, kind: SvelteKind) {
         if let Some(data) = self.open_data() {
             data.kind = kind;
@@ -614,7 +621,7 @@ impl Builder {
         self.component.nodes.get_mut(id.0 as usize)
     }
 
-    /// Code at `span`, which is the next child of the node that is open, as `role`.
+    /// Adds code at `span` as the open node's next child, in `role`.
     pub fn code(&mut self, role: Role, span: Span, kind: CodeKind) {
         let Some(&(owner, ..)) = self.open.last() else {
             return;
@@ -632,7 +639,7 @@ impl Builder {
         });
     }
 
-    /// A part at `span` of the node that is open.
+    /// Adds a part of the open node at `span`.
     pub fn part(&mut self, role: Role, span: Span) {
         self.pending.push(Edge {
             role,
@@ -640,7 +647,7 @@ impl Builder {
         });
     }
 
-    /// Closes the node that was opened last.
+    /// Closes the most recently opened node.
     pub fn close(&mut self) {
         let Some((id, from, role)) = self.open.pop() else {
             return;
@@ -691,17 +698,17 @@ impl Builder {
     }
 }
 
-/// How a program is made of a component, besides the code of it: what of the component each scope that the lowering opens
-/// stands for. Each program has its own: see the [module](self).
+/// How a program is built from a component, beyond its code: the component node each scope opened by the lowering
+/// stands for. Each program has its own. See the [module](self).
 #[derive(Default)]
 pub struct Lowered {
-    /// Where the node starts in the program whose scope stands for a node of the component, and that node. Sorted.
+    /// The program start of each node whose scope stands for a component node, and that component node. Sorted.
     scopes: Vec<(u32, SvelteId)>,
 }
 
 impl Lowered {
-    /// The scope of the node that starts at `at` in the program stands for `owner`: the function of an `{#each}`, a `{#snippet}`,
-    /// a `{:then}` or a `let:`, the block of an `{#if}`, an `{:else}` or an element.
+    /// Records that the scope of the node starting at `at` in the program stands for `owner`: the function of an
+    /// `{#each}`, a `{#snippet}`, a `{:then}` or a `let:`, or the block of an `{#if}`, an `{:else}` or an element.
     pub fn add_scope(&mut self, at: u32, owner: SvelteId) {
         let index = self.scopes.partition_point(|it| it.0 < at);
         self.scopes.insert(index, (at, owner));
@@ -716,7 +723,7 @@ impl Lowered {
     }
 }
 
-/// A node of the component of a file, as [`Node`] is one of its program.
+/// A node of a file's component, as a [`Node`] is a node of its program.
 #[derive(Copy, Clone)]
 pub struct SvelteNode<'a> {
     file: &'a File<'a>,
@@ -738,7 +745,7 @@ impl std::fmt::Debug for SvelteNode<'_> {
 }
 
 impl<'a> SvelteNode<'a> {
-    /// A node is only made with an id of its component.
+    /// A node is only ever created with an id from its component.
     fn data(self) -> &'a Data {
         let nodes = &self.component.nodes;
         debug_assert!((self.id.0 as usize) < nodes.len());
@@ -767,8 +774,8 @@ impl<'a> SvelteNode<'a> {
         self.data().tag
     }
 
-    /// `kind` of an element, a mustache tag, an await block, a directive or a special directive. [`SvelteKind::None`] for the
-    /// others.
+    /// The `kind` of an element, a mustache tag, an await block, a directive or a special directive.
+    /// [`SvelteKind::None`] for the others.
     #[inline]
     pub fn kind(self) -> SvelteKind {
         self.data().kind
@@ -779,13 +786,13 @@ impl<'a> SvelteNode<'a> {
         self.data().flags.contains(flags)
     }
 
-    /// Where it is in the component.
+    /// Its span in the component.
     #[inline]
     pub fn span(self) -> Span {
         self.data().span
     }
 
-    /// What is written there.
+    /// The source text at its span.
     pub fn text(self) -> &'a [u8] {
         let span = self.span();
         (self.component.text)
@@ -808,17 +815,17 @@ impl<'a> SvelteNode<'a> {
         SvelteNode { id, ..self }
     }
 
-    /// Its children, nodes, code and parts, each with its role: in the order of the visitor keys, then the parts.
+    /// Its children (nodes, code and parts), each with its role: in visitor-key order, then the parts.
     pub fn children(self) -> impl Iterator<Item = (Role, Child)> + 'a {
         self.edges().iter().map(|it| (it.role, it.child))
     }
 
-    /// The child at `at` of [`SvelteNode::children`].
+    /// The child at index `at` of [`SvelteNode::children`].
     pub fn child_at(self, at: usize) -> Option<(Role, Child)> {
         self.edges().get(at).map(|it| (it.role, it.child))
     }
 
-    /// The child nodes that have `role`, in order: one or a list.
+    /// The child nodes with `role`, in order: one or a list.
     pub fn nodes(self, role: Role) -> impl Iterator<Item = SvelteNode<'a>> + 'a {
         self.edges().iter().filter_map(move |it| match it.child {
             Child::Node(id) if it.role == role => Some(self.with(id)),
@@ -826,17 +833,17 @@ impl<'a> SvelteNode<'a> {
         })
     }
 
-    /// The first child node that has `role`.
+    /// The first child node with `role`.
     pub fn child(self, role: Role) -> Option<SvelteNode<'a>> {
         self.nodes(role).next()
     }
 
-    /// The code that it has as `role`, of those that are one piece.
+    /// Its code in `role`, for roles that hold a single piece.
     pub fn code(self, role: Role) -> Option<Code<'a>> {
         self.codes(role).next()
     }
 
-    /// The code that it has as `role`, in order.
+    /// Its code in `role`, in order.
     pub fn codes(self, role: Role) -> impl Iterator<Item = Code<'a>> + 'a {
         let (file, component) = (self.file, self.component);
         self.edges().iter().filter_map(move |it| match it.child {
@@ -849,7 +856,7 @@ impl<'a> SvelteNode<'a> {
         })
     }
 
-    /// Where the part that has `role` is.
+    /// The span of the part with `role`.
     pub fn part(self, role: Role) -> Option<InComponent> {
         self.parts(role).next()
     }
@@ -861,8 +868,9 @@ impl<'a> SvelteNode<'a> {
         })
     }
 
-    /// The name of an element, an attribute or a directive, as it is written: `name.name` of svelte-eslint-parser, or the code
-    /// of the name of a component, of `use:`, `transition:`, `animate:` and of `style:` without a value. Empty for what has none.
+    /// The name of an element, an attribute or a directive, as written: svelte-eslint-parser's `name.name`, or the code
+    /// of the name of a component, of `use:`, `transition:`, `animate:` and of `style:` without a value. Empty if
+    /// there's none.
     pub fn name(self) -> &'a [u8] {
         let (of, named) = match self.tag() {
             SvelteTag::Directive | SvelteTag::StyleDirective => match self.child(Role::Key) {
@@ -894,7 +902,7 @@ impl Spanned for SvelteNode<'_> {
         Domain::Original
     }
 
-    /// The tree of svelte-eslint-parser is that of the component: a `Program` and its only element can have one range.
+    /// svelte-eslint-parser's tree is the component's, where a `Program` and its only element can share a range.
     fn nesting(&self) -> Option<u8> {
         let span = self.span();
         let same = self.ancestors().take_while(|it| it.span() == span);
@@ -907,12 +915,12 @@ impl Spanned for SvelteNode<'_> {
     }
 }
 
-/// What is between the `<!--` and the `-->` of `comment`, the text of an HTML comment.
+/// The text between the `<!--` and `-->` of the HTML comment `comment`.
 pub fn html_comment_value(comment: &[u8]) -> Option<&[u8]> {
     comment.get(b"<!--".len()..comment.len().saturating_sub(b"-->".len()))
 }
 
-/// The names of the type parameters of a `generics` attribute.
+/// The names of a `generics` attribute's type parameters.
 pub fn generic_names<'a>(directive: SvelteNode<'a>) -> impl Iterator<Item = GenericName<'a>> + 'a {
     directive.codes(Role::Params).filter_map(|code| {
         let name = code.roots().find_map(|root| match root {
@@ -922,7 +930,7 @@ pub fn generic_names<'a>(directive: SvelteNode<'a>) -> impl Iterator<Item = Gene
             },
             _ => None,
         })?;
-        // The alias is written as the parameter is: its name has the length that it is written with, escapes and all.
+        // The alias is written the same way as the parameter, so its name has the written length, escapes included.
         let parameter = code.span();
         Some(GenericName {
             span: Span::new(parameter.start, parameter.start + name.span().len()),
@@ -932,11 +940,12 @@ pub fn generic_names<'a>(directive: SvelteNode<'a>) -> impl Iterator<Item = Gene
     })
 }
 
-/// The name of a type parameter of `generics`: the `Identifier` of ESLint's tree in its `TSTypeParameter`, in the component.
+/// The name of a type parameter in `generics`: the `Identifier` in its `TSTypeParameter` in ESLint's tree, in component
+/// positions.
 #[derive(Copy, Clone, Debug)]
 pub struct GenericName<'a> {
     pub span: Span,
-    /// The name, which the program has as that of an alias.
+    /// The name, which the program has as an alias's name.
     pub name: &'a [u8],
     parameter: Span,
 }
@@ -952,13 +961,13 @@ impl Spanned for GenericName<'_> {
         Domain::Original
     }
 
-    /// The `TSTypeParameter` has the range of its name where it has neither a constraint nor a default.
+    /// The `TSTypeParameter` has its name's range if it has neither a constraint nor a default.
     fn nesting(&self) -> Option<u8> {
         Some(u8::from(self.parameter == self.span))
     }
 }
 
-/// A range of a component that is no node, for a report or a fix there: in the places of the component.
+/// A component range that isn't a node, for a report or a fix there, in component positions.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct InComponent(pub Span);
 
@@ -974,7 +983,7 @@ impl Spanned for InComponent {
     }
 }
 
-/// A piece of code of a component: an expression, a pattern, a declaration, the statements of a script.
+/// A piece of a component's code: an expression, a pattern, a declaration, a script's statements.
 #[derive(Copy, Clone)]
 pub struct Code<'a> {
     file: &'a File<'a>,
@@ -988,7 +997,7 @@ impl<'a> Code<'a> {
         self.id
     }
 
-    /// Where it is in the component.
+    /// Its span in the component.
     pub fn span(self) -> Span {
         self.component
             .code(self.id)
@@ -1008,19 +1017,19 @@ impl<'a> Code<'a> {
             .unwrap_or_default()
     }
 
-    /// The node of the program of the file that it is: [`File::svelte_code`].
+    /// The node it is in the file's program: [`File::svelte_code`].
     pub fn node(self) -> Option<Node<'a>> {
         self.file.svelte_code(self.id)
     }
 
-    /// What it is in the program of the file, in order: [`File::svelte_code_roots`].
+    /// What it is in the file's program, in order: [`File::svelte_code_roots`].
     pub fn roots(self) -> impl Iterator<Item = Root<'a>> + 'a {
         self.file.svelte_code_roots(self.id)
     }
 }
 
-/// What a piece of code of a component is in a program: a node of it, or the name of a node, which is no node of its own (of a
-/// function, a class, a type alias, a type parameter).
+/// What a piece of a component's code is in a program: one of its nodes, or the name of a node, which isn't a node
+/// itself (of a function, a class, a type alias, a type parameter).
 #[derive(Copy, Clone, Debug)]
 pub enum Root<'a> {
     Node(Node<'a>),
@@ -1028,7 +1037,7 @@ pub enum Root<'a> {
 }
 
 impl<'a> Root<'a> {
-    /// Where it is in the program: the node, or its name.
+    /// Its span in the program: the node's, or its name's.
     pub fn span(self) -> Span {
         match self {
             Root::Node(node) => node.span(),
@@ -1055,22 +1064,23 @@ impl Spanned for Code<'_> {
     }
 }
 
-/// What a variable is to the component, where a node of it declares the variable: [`File::svelte_binding`].
+/// What a variable is to the component, if a component node declares it: [`File::svelte_binding`].
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Binding<'a> {
-    /// What the scope that declares it stands for: [`File::svelte_scope_owner`]. `None` for the name of a snippet, which the
+    /// What the scope that declares it stands for: [`File::svelte_scope_owner`]. `None` for a snippet's name, which the
     /// scope around the snippet declares.
     pub scope_owner: Option<SvelteNode<'a>>,
-    /// The node whose code declares it, as svelte-eslint-parser has it as the `node` of the definition: the `{#each}`, the
+    /// The node whose code declares it, which svelte-eslint-parser has as the definition's `node`: the `{#each}`, the
     /// snippet, the `{:then}`, the `{:catch}`, the `let:` directive.
     pub node: SvelteNode<'a>,
-    /// As what the node has that code: [`Role::Context`] and [`Role::Index`] of an `{#each}`, [`Role::Params`] and [`Role::Id`]
-    /// of a snippet, [`Role::Value`] of a `{:then}`, [`Role::Error`] of a `{:catch}`, [`Role::Expression`] of a `let:`.
+    /// The node's role for that code: an `{#each}`'s [`Role::Context`] and [`Role::Index`], a snippet's
+    /// [`Role::Params`] and [`Role::Id`], a `{:then}`'s [`Role::Value`], a `{:catch}`'s [`Role::Error`], a `let:`'s
+    /// [`Role::Expression`].
     pub role: Role,
 }
 
 impl<'a> File<'a> {
-    /// The text at `span` of what `domain` says: [`File::slice`], or of the component.
+    /// The text at `span` in `domain`: [`File::slice`], or the component's.
     pub fn slice_in(&self, domain: Domain, span: Span) -> &'a [u8] {
         match (domain, self.svelte()) {
             (Domain::Original, Some(component)) => {
@@ -1080,12 +1090,13 @@ impl<'a> File<'a> {
         }
     }
 
-    /// The component that the file is the program of, and how it is made of it. Set before anything is asked of the file.
+    /// Sets the component whose program the file is, and how the program was built from it. Called before anything is
+    /// queried on the file.
     pub fn set_svelte(&self, component: &'a Component, lowered: &'a Lowered) {
         self.svelte.set(Some((component, lowered)));
     }
 
-    /// The component that the file is the program of: see the [module](self).
+    /// The component whose program the file is: see the [module](self).
     #[inline]
     pub fn svelte(&self) -> Option<&'a Component> {
         self.svelte.get().map(|it| it.0)
@@ -1106,9 +1117,9 @@ impl<'a> File<'a> {
         self.svelte().map(Component::context)
     }
 
-    /// `svelteParseContext.runes` of svelte-eslint-parser's services: [`SvelteContext::runes`], or else whether an `Identifier`
-    /// of ESLint's tree of the component is the name of a rune (`hasRunesSymbol`), also a type parameter of `generics`. `None`
-    /// where Svelte has no runes, before 5.
+    /// `svelteParseContext.runes` from svelte-eslint-parser's services: [`SvelteContext::runes`], or else whether an
+    /// `Identifier` in ESLint's tree of the component is a rune's name (`hasRunesSymbol`), including a type parameter
+    /// of `generics`. `None` if Svelte has no runes, before 5.
     pub fn svelte_runes(&'a self) -> Option<bool> {
         let context = self.svelte_context()?;
         if matches!(context.svelte_version.as_deref(), None | Some("3/4")) {
@@ -1121,7 +1132,7 @@ impl<'a> File<'a> {
         )
     }
 
-    /// `hasRunesSymbol` of svelte-eslint-parser.
+    /// svelte-eslint-parser's `hasRunesSymbol`.
     fn has_rune(&'a self) -> bool {
         if !self.mentions_any(&RUNES) {
             return false;
@@ -1139,12 +1150,12 @@ impl<'a> File<'a> {
         has_rune
     }
 
-    /// The `Program` of the component.
+    /// The component's `Program`.
     pub fn svelte_root(&'a self) -> Option<SvelteNode<'a>> {
         self.svelte_node(SvelteId(0))
     }
 
-    /// The nodes of the component of `tag`, in the order of the text.
+    /// The component's nodes of `tag`, in text order.
     pub fn svelte_nodes_of(&'a self, tag: SvelteTag) -> impl Iterator<Item = SvelteNode<'a>> + 'a {
         let component = self.svelte();
         (component.into_iter()).flat_map(move |component| {
@@ -1156,13 +1167,13 @@ impl<'a> File<'a> {
         })
     }
 
-    /// The bits of the tags of which the component has nodes.
+    /// The bits of the tags the component has nodes of.
     #[inline]
     pub(crate) fn svelte_tags_present(&self) -> u64 {
         self.svelte().map_or(0, |it| it.present)
     }
 
-    /// The node of the program that the code `id` of the component is, if it is one node: [`File::svelte_code_roots`].
+    /// The program node that the component's code `id` is, if it's a single node: [`File::svelte_code_roots`].
     pub fn svelte_code(&'a self, id: CodeId) -> Option<Node<'a>> {
         let mut roots = self.svelte_code_roots(id);
         match (roots.next(), roots.next()) {
@@ -1171,11 +1182,11 @@ impl<'a> File<'a> {
         }
     }
 
-    /// What the code `id` of the component is in the program, in the order of the program: the outermost nodes that are inside
-    /// where the program has it as it is written, or else where it copies it (a `let:`, the parameters of `generics`), and the
-    /// names that are there of nodes that are not. One node for an expression; a statement each for a script, a parameter each
-    /// for the parameters of a snippet, the name of the function for the name of a snippet. Hidden nodes are taken where the
-    /// program copies code. The links are made the first time that one is asked for.
+    /// What the component's code `id` is in the program, in program order: the outermost nodes inside the range where
+    /// the program has it as written, or else where it copies it (a `let:`, the parameters of `generics`), plus the
+    /// names of non-node items there. One node for an expression, one statement each for a script, one parameter each
+    /// for a snippet's parameters, the function's name for a snippet's name. Hidden nodes are included where the
+    /// program copies code. The links are computed on first use.
     pub fn svelte_code_roots(&'a self, id: CodeId) -> impl Iterator<Item = Root<'a>> + 'a {
         self.svelte_code_links(id)
             .iter()
@@ -1185,7 +1196,7 @@ impl<'a> File<'a> {
             })
     }
 
-    /// The root at `at` of [`File::svelte_code_roots`].
+    /// The root at index `at` of [`File::svelte_code_roots`].
     pub fn svelte_code_root(&'a self, id: CodeId, at: usize) -> Option<Root<'a>> {
         let &(packed, is_name) = self.svelte_code_links(id).get(at)?;
         Some(match is_name {
@@ -1216,8 +1227,8 @@ impl<'a> File<'a> {
         links.get(id.0 as usize).map_or(&[][..], |it| &it[..])
     }
 
-    /// The node of the component whose code `node` of the program is in, and the code: the innermost, by where `node` is in the
-    /// component. `None` for what the lowering makes up.
+    /// The component node whose code contains the program node `node`, and that code: the innermost one, by `node`'s
+    /// position in the component. `None` for synthesized code.
     pub fn svelte_owner(&'a self, node: Node<'a>) -> Option<(SvelteNode<'a>, Code<'a>)> {
         let (component, view) = (self.svelte()?, self.view()?);
         let span = node.span();
@@ -1234,15 +1245,16 @@ impl<'a> File<'a> {
         ))
     }
 
-    /// The node of the component that `scope` stands for, if the lowering made it: the `{#each}`, `{#snippet}`, `{:then}`,
-    /// `{:catch}`, `{:else}`, `{#if}`, `{#key}` or element whose code is in it, as svelte-eslint-parser has it as `scope.block`.
+    /// The component node that `scope` stands for, if the lowering created it: the `{#each}`, `{#snippet}`, `{:then}`,
+    /// `{:catch}`, `{:else}`, `{#if}`, `{#key}` or element whose code is in it, which svelte-eslint-parser has as
+    /// `scope.block`.
     pub fn svelte_scope_owner(&'a self, scope: Scope<'a>) -> Option<SvelteNode<'a>> {
         let (_, lowered) = self.svelte.get()?;
         self.svelte_node(lowered.owner_at(scope.span().start)?)
     }
 
-    /// What `symbol` is to the node of the component that declares it, if a scope of the lowering declares it, or it is the name
-    /// of a snippet.
+    /// What `symbol` is to the component node that declares it, if a scope from the lowering declares it or it's a
+    /// snippet's name.
     pub fn svelte_binding(&'a self, symbol: Symbol<'a>) -> Option<Binding<'a>> {
         let component = self.svelte()?;
         let view = self.view()?;
@@ -1252,7 +1264,7 @@ impl<'a> File<'a> {
         let (_, _, node, role) = component.code(code)?;
         let node = self.svelte_node(node)?;
         let scope_owner = self.svelte_scope_owner(symbol.scope());
-        // The name of a snippet is declared around it.
+        // A snippet's name is declared in the enclosing scope.
         (scope_owner.is_some() || role == Role::Id).then_some(Binding {
             scope_owner,
             node,
@@ -1260,7 +1272,7 @@ impl<'a> File<'a> {
         })
     }
 
-    /// The outermost node of the program at `span`, of those that rules see.
+    /// The outermost program node at `span` that rules can see.
     pub fn node_with_span(&'a self, span: Span) -> Option<Node<'a>> {
         let mut at = Node::File(self);
         loop {
@@ -1279,11 +1291,12 @@ impl<'a> File<'a> {
     }
 }
 
-/// [`Root`]s of each piece of code of a component, linked once per file: the node, and whether it is its name.
+/// The [`Root`]s of each piece of a component's code, linked once per file: the node, and whether the root is its name.
 pub(crate) type Links = Box<[Box<[(Packed, bool)]>]>;
 
-/// Adds to `roots` what of the program at `span` is in `node`: each child inside it, and the name of each that only overlaps it
-/// where that is inside it. Of the children that the view hides, those that it copies from the file.
+/// Adds to `roots` the parts of `node` that are in the program at `span`: each child inside `span`, and the name of
+/// each child that only overlaps it, if the name is inside. Of the children the view hides, only the ones it copies
+/// from the file count.
 fn roots_in<'a>(node: Node<'a>, span: Span, roots: &mut Vec<(Packed, bool)>) {
     let view = node.file().view();
     node.for_each_child_with_hidden(|child| {
@@ -1304,7 +1317,7 @@ fn roots_in<'a>(node: Node<'a>, span: Span, roots: &mut Vec<(Packed, bool)>) {
     });
 }
 
-/// Where the name of `node` is, if it is no node of its own.
+/// The span of `node`'s name, if the name isn't a node itself.
 fn name_span(node: Node<'_>) -> Option<Span> {
     match node {
         Node::Func(it) => Some(it.name()?.span()),

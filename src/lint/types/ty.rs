@@ -558,10 +558,9 @@ impl<'a> Type<'a> {
         )
     }
 
-    /// [`Type::get_properties`] in the order of TypeScript 6, in which `getPropertiesOfType` has
-    /// them in the order of insertion: own members before inherited ones, base types in the order
-    /// of the heritage clauses, the right operand of a spread before the left. See
-    /// [the module](super#where-the-answers-are-not-those-of-typescript-6).
+    /// [`Type::get_properties`] in TypeScript 6's order, where `getPropertiesOfType` returns them in insertion order:
+    /// own members before inherited ones, base types in heritage clause order, a spread's right operand before its
+    /// left. See [the module](super#where-the-answers-are-not-those-of-typescript-6).
     pub fn get_properties_in_insertion_order(self) -> SymbolList<'a> {
         SymbolList::new(
             self.file,
@@ -637,8 +636,8 @@ impl<'a> Type<'a> {
             .query(|q| q.type_to_string(self.id, None, TypeFormatFlags::DEFAULT))
     }
 
-    /// `checker.typeToString(type)` as TypeScript 6 prints it: the members of an object type in
-    /// the order of [`Type::get_properties_in_insertion_order`].
+    /// `checker.typeToString(type)` as TypeScript 6 prints it: an object type's members in
+    /// [`Type::get_properties_in_insertion_order`] order.
     pub fn to_text_in_insertion_order(self) -> Vec<u8> {
         self.file
             .query(|q| q.type_to_string_in_insertion_order(self.id, None, TypeFormatFlags::DEFAULT))

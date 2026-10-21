@@ -50,10 +50,10 @@ pub fn matches_comments_ignore_pattern(value: &[u8]) -> bool {
     .any(|after| strings::wtf8_first_codepoint(after).is_some_and(strings::is_js_whitespace))
 }
 
-/// ESLint's `node.type === "Program"`. In a component of Svelte, whose program has a [view](crate::ast::File::view), the
-/// file is the parent of what svelte-eslint-parser has in other nodes: the statements of a script in a
-/// `SvelteScriptElement`, the code of the markup in the elements, blocks and tags. So no node that rules see there has
-/// the `Program` as its parent, and ESLint's `Program.body` has none of them.
+/// ESLint's `node.type === "Program"`. In a Svelte component, whose program has a [view](crate::ast::File::view), the
+/// file is the parent of nodes that svelte-eslint-parser puts in other nodes: a script's statements in a
+/// `SvelteScriptElement`, the markup's code in elements, blocks and tags. So no node rules see there has the `Program`
+/// as its parent, and none of them is in ESLint's `Program.body`.
 pub fn is_program(node: Node<'_>) -> bool {
     matches!(node, Node::File(file) if file.view().is_none())
 }

@@ -156,7 +156,7 @@ impl<'a> EsNode<'a> {
 }
 
 impl EsNode<'_> {
-    /// [`Diagnostic::twin`](crate::context::Diagnostic::twin) of the node.
+    /// The node's [`Diagnostic::twin`](crate::context::Diagnostic::twin).
     pub(crate) fn twin(self) -> u8 {
         let (_, span) = self.node.type_and_span();
         self.node.twin(span)
@@ -170,9 +170,9 @@ impl Spanned for EsNode<'_> {
     }
 }
 
-/// ESLint's `attributeCount` and `identifierCount` of `source`, the key of a listener, as `analyzeParsedSelector` counts them in
-/// what esquery parses: also where [`Selector::parse`] refuses what is parsed, as a class that does not exist, which ESLint only
-/// throws at when it has to decide whether a node is of it. `None`: esquery cannot parse it.
+/// ESLint's `attributeCount` and `identifierCount` of `source`, a listener key, as `analyzeParsedSelector` counts them
+/// in esquery's parse: including where [`Selector::parse`] rejects the parse, like a class that doesn't exist, which
+/// ESLint only throws on when it has to decide whether a node matches it. `None` if esquery can't parse it.
 pub(crate) fn specificity(source: &[u8]) -> Option<(u32, u32)> {
     let (program, root) = parse::parse(source.strip_suffix(b":exit").unwrap_or(source)).ok()?;
     let mut analysis = compile::Analysis::default();

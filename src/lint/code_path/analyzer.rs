@@ -1261,11 +1261,11 @@ pub(super) fn is_end_reachable(node: Node, reach: Option<&mut Reach>) -> bool {
     is_end_reachable
 }
 
-/// See [`steps`]. What a rule reports while it is at a step is reported in the listener that ESLint calls there.
+/// See [`steps`]. A rule's reports while it's at a step are reported in the listener ESLint calls there.
 pub struct Steps<'a> {
     file: &'a File<'a>,
     steps: std::vec::IntoIter<Step<'a>>,
-    /// The listener that the steps are gone through in, which is that of a report again after them.
+    /// The listener the steps are walked in, which applies to reports again after them.
     around: Listener,
 }
 
@@ -1299,9 +1299,9 @@ impl Drop for Steps<'_> {
     }
 }
 
-/// The listener that ESLint calls at `step`. Those of the events have no selectors: ESLint emits the events that start code
-/// paths and segments on entering the node, that end segments on leaving it, and that end a code path after the listeners on
-/// leaving its node.
+/// The listener ESLint calls at `step`. Event listeners have no selectors: ESLint emits the events that start code
+/// paths and segments on entering the node, the ones that end segments on leaving it, and the ones that end a code path
+/// after the listeners on leaving its node.
 fn listener_at(step: Step<'_>) -> Listener {
     let (node, phase) = match step {
         Step::Enter(node) => (node, Phase::Entering),

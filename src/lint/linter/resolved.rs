@@ -72,7 +72,7 @@ pub struct ConfiguredRule {
     name: Option<Arc<[u8]>>,
     /// See [`ConfiguredRule::or_else`].
     or_else: Option<Box<ConfiguredJsRule>>,
-    /// The configuration has no entry for it: it is there only so that a comment can turn it on by its name
+    /// True if the config has no entry for it, and it's only there so a comment can turn it on by name
     /// ([`ResolvedConfig::answer_for_unconfigured`]).
     pub(super) is_unconfigured: bool,
 }
@@ -308,10 +308,10 @@ pub struct ResolvedConfig {
     pub processor_location: Option<Arc<js_plugin::Processor>>,
     /// The name of `languageOptions.parser`, if one is configured.
     pub parser_name: Option<Box<[u8]>>,
-    /// The file of the module that exports `languageOptions.parser`, where it is known: a parser without a name has one too.
+    /// The file of the module that exports `languageOptions.parser`, if known. A parser without a name has one too.
     pub parser_module: Option<Box<[u8]>>,
-    /// The names of the parsers that an object in `parserOptions.parser` gives by the `lang` of a script, as
-    /// svelte-eslint-parser takes them: the options have the parsers as they are, which can say nothing of a module namespace.
+    /// The parser names that an object in `parserOptions.parser` gives per script `lang`, as svelte-eslint-parser reads
+    /// them. The options hold the parsers as is, which can't describe a module namespace.
     pub parser_names: Vec<(Box<[u8]>, Box<[u8]>)>,
     /// True if one of the plugins is eslint-plugin-html. Loading it patches ESLint's `Linter` to extract the scripts
     /// from an HTML file.
@@ -643,9 +643,8 @@ impl ResolvedConfig {
         self.prepared = OnceLock::new();
     }
 
-    /// `rule` of a JavaScript plugin, as `entry`, which answers for it here: one more instance of `entry` under the name of
-    /// `rule`, where `rule` is among the rules, with its severity and its options. The rules of the plugin that it hides stay
-    /// what they are.
+    /// Makes `entry` replace the JavaScript plugin rule `rule`: one more instance of `entry` under `rule`'s name, where
+    /// `rule` is among the rules, with its severity and options. The plugin rules it hides stay as they are.
     pub fn answer_for(&mut self, rule: &Arc<js_plugin::Rule>, entry: &'static RuleEntry) {
         let Some(at) = (self.js_rules.iter()).position(|it| Arc::ptr_eq(&it.configured.rule, rule))
         else {
@@ -657,7 +656,7 @@ impl ResolvedConfig {
         self.validate(entry, Some(&name), js.severity, &js.options);
         let place = js.position.min(self.rules.len());
         self.rules.insert(place, instance.named(Some(name)));
-        // Those before it in the configuration stay before it.
+        // The rules before it in the config stay before it.
         for later in self.js_rules.iter_mut().skip(at) {
             later.position += 1;
         }
@@ -669,8 +668,8 @@ impl ResolvedConfig {
         self.prepared = OnceLock::new();
     }
 
-    /// `entry` under `name`, a rule of a JavaScript plugin that the configuration does not name, which `entry` answers for here:
-    /// off, so that a comment that turns `name` on turns on `entry`, as one that the configuration does not name.
+    /// Adds `entry` under `name`, a JavaScript plugin rule the config doesn't name, which `entry` replaces here. It's
+    /// off, so a comment that turns `name` on turns `entry` on, like any rule the config doesn't name.
     pub fn answer_for_unconfigured(&mut self, name: Arc<[u8]>, entry: &'static RuleEntry) {
         let instance = ConfiguredRule {
             is_unconfigured: true,

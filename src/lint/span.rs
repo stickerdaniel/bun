@@ -109,33 +109,33 @@ pub trait Spanned {
         None
     }
 
-    /// What text `span` is in.
+    /// The text `span` is in.
     #[inline]
     fn domain(&self) -> Domain {
         Domain::Linted
     }
 
-    /// Of a node: how many of its ancestors in ESLint's tree have its range. `None`: not known.
+    /// For a node, how many of its ancestors in ESLint's tree have its range. `None` if unknown.
     #[inline]
     fn nesting(&self) -> Option<u8> {
         None
     }
 
-    /// The node of a component that it is, if it is one.
+    /// The component node it is, if any.
     #[inline]
     fn svelte_id(&self) -> Option<crate::ast::svelte::SvelteId> {
         None
     }
 }
 
-/// What text the places of a report, of its fix, its suggestions and its labels are in. Each report has one for all of them.
+/// The text that a report's positions, fix, suggestions and labels are in. Each report has one for all of them.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum Domain {
-    /// The text that is linted.
+    /// The linted text.
     #[default]
     Linted,
-    /// The file that the linted program was lowered from, a component of Svelte: what its own rules report, and what another
-    /// linter reports about it. Nothing about the program is made of it, and nothing moves it back from the program.
+    /// The file the linted program was lowered from, a Svelte component: its own rules' reports, and another linter's
+    /// reports about it. Nothing about the program is built from it, and nothing maps it back from the program.
     Original,
 }
 

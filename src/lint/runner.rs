@@ -1317,7 +1317,7 @@ fn call_unordered<'a, R: Rule>(rule: &R, file: &'a File<'a>, on: &On, cx: &mut C
     file.sink.listening.take();
 }
 
-/// What a report is made in from here on: a listener that is called with `node`.
+/// Sets the listener that reports from here on are created in: one that's called with `node`.
 #[inline(always)]
 fn listens_to<'a>(file: &'a File<'a>, node: impl Spanned) {
     if !file.sink.notes_listeners.get() {
@@ -1683,8 +1683,9 @@ pub(crate) fn run<'a, S: RuleSet>(
 /// The indexes into `diagnostics`, sorted by position.
 ///
 /// `when` is for a tool that runs its rules differently from ESLint. It has an entry per rule that overrides what the
-/// rule and its reports specify. If it's empty, those apply. `in_program` maps an offset of the
-/// [component](crate::span::Domain::Original) to the linted text, which is where its reports are among the others.
+/// rule and its reports specify. If it's empty, those apply. `in_program` maps a
+/// [component](crate::span::Domain::Original) offset to the linted text, which is where its reports are ordered among
+/// the others.
 pub(crate) fn sorted<'a>(
     file: &'a File<'a>,
     diagnostics: &[Diagnostic],
@@ -1706,7 +1707,7 @@ pub(crate) fn sorted<'a>(
         same_start.extend(tied.iter().filter_map(|&packed_index| {
             let it = diagnostics.get(packed_index as u32 as usize)?;
             let mut visit = reported_on(it, when, in_program);
-            // That of an identifier of ESLint's tree is only looked for here.
+            // The twin index of an `Identifier` in ESLint's tree is only computed here.
             if let Listened::Identifier(node, span, twin) = it.listener.node {
                 let found = identifier_at(node.unpack(file), span, twin);
                 visit.twin = found.map_or(0, |it| it.twin(span));
@@ -1724,7 +1725,7 @@ pub(crate) fn sorted<'a>(
         .collect()
 }
 
-/// `span` of `it` in the linted text.
+/// `it`'s `span` in the linted text.
 fn in_linted(it: &Diagnostic, span: Span, in_program: &dyn Fn(u32) -> u32) -> Span {
     match it.domain {
         Domain::Linted => span,
@@ -1732,26 +1733,26 @@ fn in_linted(it: &Diagnostic, span: Span, in_program: &dyn Fn(u32) -> u32) -> Sp
     }
 }
 
-/// Where ESLint's traversal is when a listener reports: on what node, and in which of its listeners.
+/// The position of ESLint's traversal when a listener reports: the node, and which of its listeners.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Visit<'s> {
     pub(crate) when: When,
-    /// The node starts before what is reported.
+    /// True if the node starts before the reported range.
     pub(crate) is_outer: bool,
-    /// Where the node ends: in the linted text, and for the merge with what another linter reports in the file that it is made of
+    /// The node's end, in the linted text, and for merging with another linter's reports, in the file it's built from
     /// ([`listener_key`]).
     pub(crate) end: u32,
-    /// How many of the node's ancestors have its range. `None`: not known.
+    /// How many of the node's ancestors have its range. `None` if unknown.
     pub(crate) nesting: Option<u8>,
-    /// How many children of the node's parent that ESLint visits before it have its range: 1 for the value of `{a}`.
+    /// How many of the node's parent's children that ESLint visits before it have its range: 1 for the value of `{a}`.
     pub(crate) twin: u8,
-    /// The key of the listener: in [`sorted`], where it is a selector that says more than a kind of node.
+    /// The listener's key, in [`sorted`], if it's a selector that's more than a node kind.
     pub(crate) selector: Option<&'s [u8]>,
     pub(crate) stage: Stage,
 }
 
-/// Where a listener is among those that ESLint calls on entering one node, or on leaving it: the listeners of events of code
-/// paths come before those of selectors, except those of the events that end the code path of the node, which come after them.
+/// A listener's position among the ones ESLint calls on entering or leaving one node: code path event listeners come
+/// before selector listeners, except for the events that end the node's code path, which come after them.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
 pub enum Stage {
     Event,
@@ -1760,7 +1761,7 @@ pub enum Stage {
     Ending,
 }
 
-/// What `it` was reported on. The node is what is reported unless the report names another. `when`: see [`sorted`].
+/// What `it` was reported on. The node is the reported one unless the report names another. For `when`, see [`sorted`].
 pub(crate) fn reported_on(
     it: &Diagnostic,
     when: &[When],
@@ -1783,9 +1784,10 @@ pub(crate) fn reported_on(
     }
 }
 
-/// What ESLint's listener that `it` stands for was called with, and when ([`Diagnostic::listener`]), in the places of the file
-/// that the program of `file` is made of, which are those of what another linter reports about it: where the merge with that
-/// puts it. The key of the listener is apart: `None` where it is not known, and for an event of a code path, which has none.
+/// What the ESLint listener `it` stands for was called with, and when ([`Diagnostic::listener`]), in positions of the
+/// file `file`'s program is built from, which are the positions of another linter's reports about it: where the merge
+/// with those places it. The listener's key is separate: `None` if it's unknown, and for a code path event, which has
+/// none.
 pub(crate) fn listener_key<'a>(
     it: &Diagnostic,
     file: &'a File<'a>,
@@ -1794,7 +1796,7 @@ pub(crate) fn listener_key<'a>(
     let reported = in_file(file, it.domain, it.span);
     let details = it.details.as_deref();
     let Listener { node, phase } = match it.listener.node {
-        // What the rule says is reported when a code path ends: that of the reported node.
+        // A report the rule makes when a code path ends: use the reported node.
         Listened::Unknown if it.when == When::LeavingCodePath => {
             let root = it.node.map(|node| code_path_root(node.unpack(file)));
             let node = root.map_or(Listened::Unknown, |it| Listened::Node(it.packed()));
@@ -1813,7 +1815,7 @@ pub(crate) fn listener_key<'a>(
             let node = node.unpack(file);
             VNode::of_listened(node).map(|it| {
                 let mut of = of_es_node(file, it);
-                // svelte-eslint-parser has `$:` as a node of its own, with the range of the labeled statement.
+                // svelte-eslint-parser has `$:` as a separate node, with the labeled statement's range.
                 if let Node::Stmt(statement) = node
                     && statement.is_svelte_reactive()
                 {
@@ -1846,7 +1848,7 @@ pub(crate) fn listener_key<'a>(
         When::Leaving if !ends_code_path() => Stage::Event,
         _ => Stage::Ending,
     };
-    // ESLint ends the code path of the `Program` after every listener of `Program:exit`.
+    // ESLint ends the `Program`'s code path after every `Program:exit` listener.
     when = match when {
         When::LeavingCodePath if is_program => When::AfterTheEnd,
         When::Leaving if is_program && is_event => When::AfterTheEnd,
@@ -1856,7 +1858,8 @@ pub(crate) fn listener_key<'a>(
     let (span, nesting, twin, names) = match listened {
         _ if when == When::AtTheEnd => (program_in_file(file), Some(0), 0, None),
         Some(of) => (of.span, of.nesting, of.twin, of.names),
-        // Where the report says the listened node is, as `Report::listened_in_component` does with its nesting.
+        // The listened node's position as the report gives it, which `Report::listened_in_component` sets along with
+        // its nesting.
         None => {
             let named = details.and_then(|it| it.listened_on);
             (
@@ -1893,8 +1896,8 @@ pub(crate) fn listener_key<'a>(
     )
 }
 
-/// `span` of what `domain` says in the file that the program of `file` is made of. A node of code that ends in glue, as a
-/// statement that the lowering ends with a `;`, ends where the code does.
+/// `span` in `domain`, as a span in the file that `file`'s program is built from. A code node that ends in glue, like a
+/// statement the lowering ends with a `;`, ends where its code ends.
 fn in_file<'a>(file: &'a File<'a>, domain: Domain, span: Span) -> Span {
     match (domain, file.view()) {
         (Domain::Linted, Some(view)) => {
@@ -1910,8 +1913,8 @@ fn in_file<'a>(file: &'a File<'a>, domain: Domain, span: Span) -> Span {
     }
 }
 
-/// The node whose code path `node` is in: itself if one starts there, else the function, the static block or the initializer of a
-/// field around it, or the file.
+/// The node whose code path contains `node`: itself if one starts there, otherwise the enclosing function, static block
+/// or field initializer, or the file.
 fn code_path_root(node: Node<'_>) -> Node<'_> {
     let mut at = node;
     while !matches!(at, Node::File(_)) && !crate::code_path::starts_code_path(at) {
@@ -1928,19 +1931,19 @@ fn program_in_file<'a>(file: &'a File<'a>) -> Span {
     }
 }
 
-/// What [`listener_key`] needs of the node that a listener was called with.
+/// What [`listener_key`] needs from the node a listener was called with.
 struct OfNode {
     span: Span,
     /// [`Visit::nesting`]
     nesting: Option<u8>,
     /// [`Visit::twin`]
     twin: u8,
-    /// The keys of a listener of its type on entering and on leaving it.
+    /// The keys of a listener for its type, on entering and on leaving it.
     names: Option<(&'static str, &'static str)>,
     is_program: bool,
 }
 
-/// Of the nodes of ESLint's tree that `node` is made of, the `Identifier` at `span` that comes after `twin` others there.
+/// Among the ESLint tree nodes built from `node`, the `Identifier` at `span` that comes after `twin` others there.
 fn identifier_at<'a>(node: Node<'a>, span: Span, mut twin: u8) -> Option<VNode<'a>> {
     let mut found = None;
     VNode::for_each_with_type_at(node, &mut |it, node_type| {
@@ -1976,9 +1979,9 @@ fn of_es_node<'a>(file: &'a File<'a>, node: VNode<'a>) -> OfNode {
     }
 }
 
-/// How many of the ancestors of `node`, whose range in the program is `span`, ESLint has with that range: in the program, and
-/// where the program has `node` as code of a component, in the component around that code. What the lowering makes up is no
-/// ancestor ([`Node::is_hidden`]).
+/// How many of the ancestors of `node`, whose program range is `span`, ESLint has with that range: in the program, and
+/// where the program has `node` as a component's code, in the component around that code. Synthesized nodes aren't
+/// ancestors ([`Node::is_hidden`]).
 fn nesting_of<'a>(file: &'a File<'a>, node: VNode<'a>, span: Span) -> u8 {
     let span = in_file(file, Domain::Linted, span);
     let mut count = 0;
@@ -2000,18 +2003,19 @@ fn nesting_of<'a>(file: &'a File<'a>, node: VNode<'a>, span: Span) -> u8 {
     u8::try_from(count).unwrap_or(u8::MAX)
 }
 
-/// [`sorted`]'s order of what starts at one place: that of ESLint's traversal, whether the rule runs here or in ESLint's own
-/// `Linter`. ESLint sorts by line and column alone, which leaves what starts at the same place in the order it was reported: in
-/// listeners on entering a node, the outer node first; then in those on leaving one, the inner first; then in `Program:exit`,
-/// rule by rule; then when the program's code path ends. A node that starts earlier (`is_outer`) is entered before all that
-/// start here, and left after them; of nodes with one range the outer is entered first and left last. The listeners of one node
-/// come by their [stage](Stage), then by their selectors, the less specific first (`ESQueryParsedSelector#compare`), and those
-/// of one selector in the order of the rules: `rule` is the rule's place in the configuration, or among those that run here.
+/// [`sorted`]'s order for reports that start at one position: ESLint's traversal order, whether the rule runs natively
+/// or in ESLint's own `Linter`. ESLint sorts by line and column only, which leaves reports that start at the same
+/// position in report order: in listeners on entering a node, the outer node first; then in listeners on leaving one,
+/// the inner first; then in `Program:exit`, rule by rule; then when the program's code path ends. A node that starts
+/// earlier (`is_outer`) is entered before all nodes that start here, and left after them. Of nodes with the same range,
+/// the outer one is entered first and left last. One node's listeners are ordered by [stage](Stage), then by selector,
+/// less specific first (`ESQueryParsedSelector#compare`), and listeners with the same selector in rule order: `rule` is
+/// the rule's index in the config, or among the natively run rules.
 #[derive(Clone, Debug)]
 pub(crate) struct Order<'s> {
     place: u64,
     nesting: u32,
-    /// [`Visit::twin`]: ESLint enters and leaves the earlier of two siblings with one range first.
+    /// [`Visit::twin`]: ESLint enters and leaves the earlier of two siblings with the same range first.
     twin: u32,
     stage: Stage,
     /// esquery's `attributeCount` and `identifierCount`
@@ -2027,7 +2031,7 @@ impl<'s> Order<'s> {
         let longer_first = u64::from(u32::MAX) - end;
         let outer_first = u32::from(visit.nesting.unwrap_or(0));
         let twin = u32::from(visit.twin);
-        // The end of a code path comes after the listeners on leaving its node.
+        // A code path's end comes after the listeners on leaving its node.
         let inner_first = 2 * (u32::from(u8::MAX) - outer_first);
         let (place, nesting, then) = match visit.when {
             When::Once => (0, 0, 0),
@@ -2054,8 +2058,8 @@ impl<'s> Order<'s> {
     }
 }
 
-/// esquery's specificity of `selector`, as ESLint reads it. Each selector is parsed once per thread: messages are ordered by it
-/// one at a time, and a run has a few selectors.
+/// esquery's specificity of `selector`, as ESLint reads it. Each selector is parsed once per thread, because messages
+/// are ordered by it one at a time, and a run has few selectors.
 fn specificity(selector: &[u8]) -> (u32, u32) {
     thread_local! {
         static KNOWN: std::cell::RefCell<rustc_hash::FxHashMap<Box<[u8]>, (u32, u32)>> = Default::default();
@@ -2071,7 +2075,7 @@ fn specificity(selector: &[u8]) -> (u32, u32) {
 }
 
 impl Order<'_> {
-    /// [`Ord::cmp`], where `by_text` says whether selectors of the same specificity come by their text.
+    /// [`Ord::cmp`], where `by_text` says whether selectors with the same specificity are ordered by their text.
     pub(crate) fn cmp_by(&self, other: &Self, by_text: bool) -> std::cmp::Ordering {
         (
             self.place,

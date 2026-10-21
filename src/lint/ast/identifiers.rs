@@ -1,5 +1,5 @@
-//! The names of a program that ESLint's tree has as `Identifier`s, by the node of the program that each is part of: for a rule
-//! that upstream writes as a listener of `Identifier`, and for what is decided by the names of a whole tree, like
+//! A program's names that ESLint's tree has as `Identifier`s, grouped by the program node each one belongs to: for a
+//! rule that upstream writes as an `Identifier` listener, and for checks that depend on all names in a tree, like
 //! svelte-eslint-parser's `hasRunesSymbol`.
 
 use crate::ast::{
@@ -9,16 +9,16 @@ use crate::ast::{
 use crate::rule::NodeTags;
 use crate::span::{Span, Spanned};
 
-/// An `Identifier` of ESLint's tree that a node of the program has.
+/// An `Identifier` in ESLint's tree that belongs to a program node.
 #[derive(Copy, Clone, Debug)]
 pub struct Identifier<'a> {
-    /// The node of the program that it is part of.
+    /// The program node it belongs to.
     pub node: Node<'a>,
-    /// With what its escapes stand for.
+    /// With its escapes decoded.
     pub name: &'a [u8],
     /// Its range in ESLint's tree.
     pub span: Span,
-    /// How many identifiers of `node` before it have the same range: both names of `import { a }`.
+    /// The number of `node`'s earlier identifiers with the same range: both names of `import { a }`.
     pub(crate) twin: u8,
 }
 
@@ -29,7 +29,7 @@ impl Spanned for Identifier<'_> {
     }
 }
 
-/// The kinds of nodes that [`identifiers_of`] can find an identifier in.
+/// The node kinds that [`identifiers_of`] can find an identifier in.
 pub fn owners() -> NodeTags {
     NodeTags::MEMBER
         | NodeTags::PROP
@@ -68,8 +68,9 @@ pub fn owners() -> NodeTags {
         | [TypeTag::Ref, TypeTag::Import, TypeTag::Predicate].into()
 }
 
-/// Calls `visit` with each `Identifier` of ESLint's tree that is part of `node` and of no node of the program in it. Over all the
-/// nodes of [`owners`] of a file, these are all the identifiers of its tree, but those that a component adds.
+/// Calls `visit` with each `Identifier` in ESLint's tree that belongs to `node` and not to a program node inside it.
+/// Across all of a file's nodes of [`owners`], these are all the identifiers in its tree, except the ones a component
+/// adds.
 pub fn identifiers_of<'a>(node: Node<'a>, mut visit: impl FnMut(Identifier<'a>)) {
     let file = node.file();
     let mut found = Found {
@@ -215,7 +216,7 @@ impl<'a, V: FnMut(Identifier<'a>)> Found<'_, 'a, V> {
         self.name(name, span);
     }
 
-    /// A name that is no string and no private name.
+    /// A name that isn't a string or a private name.
     fn ident(&mut self, ident: Ident<'a>) {
         let name = ident.bytes();
         if !ident.is_string() && !name.starts_with(b"#") {

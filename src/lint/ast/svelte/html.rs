@@ -1,13 +1,13 @@
-//! Svelte's `decode_character_references` (`src/compiler/phases/1-parse/utils/html.js`, MIT License: see LICENSE.md): how its
-//! parser makes the `data` of a text and of a part of the value of an attribute.
+//! Svelte's `decode_character_references` (`src/compiler/phases/1-parse/utils/html.js`, MIT License: see LICENSE.md):
+//! how its parser computes the `data` of a text and of a part of an attribute value.
 //!
-//! Svelte's table of named references (`entities.js`) is HTML's: each name with a `;` has the first code point that HTML has
-//! for it, which is what `bun_md` looks up, and the legacy names below also stand without one. Its pattern tries the longer
+//! Svelte's named reference table (`entities.js`) is HTML's: each name with a `;` maps to the first code point HTML has
+//! for it, which is what `bun_md` looks up, and the legacy names below also work without one. Its pattern tries longer
 //! names first.
 
 use std::borrow::Cow;
 
-/// The names that Svelte's table of entities has without a `;`.
+/// The names in Svelte's entity table without a `;`.
 const ENTITIES_WITHOUT_SEMICOLON: &[&[u8]] = &[
     b"Aacute", b"Agrave", b"Atilde", b"Ccedil", b"Eacute", b"Egrave", b"Iacute", b"Igrave",
     b"Ntilde", b"Oacute", b"Ograve", b"Oslash", b"Otilde", b"Uacute", b"Ugrave", b"Yacute",
@@ -23,14 +23,14 @@ const ENTITIES_WITHOUT_SEMICOLON: &[&[u8]] = &[
     b"reg", b"shy", b"uml", b"yen", b"GT", b"LT", b"gt", b"lt",
 ];
 
-/// `windows_1252` of Svelte: what the code points 128 to 159 of a reference stand for.
+/// Svelte's `windows_1252`: what code points 128 to 159 in a reference stand for.
 const WINDOWS_1252: [u32; 32] = [
     8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143, 144,
     8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376,
 ];
 
-/// `raw` with its references of characters decoded, as the `data` of a `Text` is in a value of an attribute
-/// (`is_attribute_value`) or in the markup.
+/// `raw` with its character references decoded, as in a `Text`'s `data` in an attribute value (`is_attribute_value`) or
+/// in the markup.
 pub fn decode_character_references(raw: &[u8], is_attribute_value: bool) -> Cow<'_, [u8]> {
     if !bun_core::strings::contains_char(raw, b'&') {
         return Cow::Borrowed(raw);
@@ -62,7 +62,7 @@ pub fn decode_character_references(raw: &[u8], is_attribute_value: bool) -> Cow<
     Cow::Owned(out)
 }
 
-/// The code point of the reference that `rest`, behind an `&`, starts with, as Svelte's pattern finds it, and its length.
+/// The code point and length of the reference at the start of `rest`, after an `&`, as Svelte's pattern finds it.
 fn reference_at(rest: &[u8], is_attribute_value: bool) -> Option<(u32, usize)> {
     if let Some(number) = rest.strip_prefix(b"#") {
         let (radix, digits) = match number {
@@ -101,7 +101,7 @@ fn reference_at(rest: &[u8], is_attribute_value: bool) -> Option<(u32, usize)> {
     if is_attribute_value {
         return None;
     }
-    // In the markup a name without a `;` is decoded where a longer word starts with it.
+    // In the markup, a name without a `;` is decoded even where a longer word starts with it.
     let longest = ENTITIES_WITHOUT_SEMICOLON
         .iter()
         .filter(|it| name.starts_with(it))

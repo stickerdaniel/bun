@@ -1,8 +1,8 @@
-//! eslint-plugin-svelte's `lib/shared`: what its rules `svelte/comment-directive` and `svelte/system` leave for its processor.
-//! A component has it where that processor is configured for it ([`File::svelte_shared`]), and without it the two rules do
-//! nothing. Once all that is reported about the component is merged and the comments of its program are applied, the processor
-//! removes what the HTML comments and `settings.svelte.ignoreWarnings` disable ([`Shared::filter`]): what it removes is gone,
-//! and is no suppressed message.
+//! eslint-plugin-svelte's `lib/shared`: what its `svelte/comment-directive` and `svelte/system` rules leave for its
+//! processor. A component has it if that processor is configured for it ([`File::svelte_shared`]), and without it the
+//! two rules do nothing. Once all reports about the component are merged and its program's comments are applied, the
+//! processor removes what the HTML comments and `settings.svelte.ignoreWarnings` disable ([`Shared::filter`]). Removed
+//! messages are gone, not suppressed.
 //!
 //! Ports parts of eslint-plugin-svelte, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -20,8 +20,8 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// `newCommentDirectives`: its number, for [`Shared::comment_directives`]. `rule_id`: the messages of that id whose
-    /// directive is used are removed, where `report_unused` is set.
+    /// `newCommentDirectives`: returns its index for [`Shared::comment_directives`]. With `report_unused`, messages
+    /// with the id `rule_id` whose directive is used are removed.
     pub fn new_comment_directives(&self, rule_id: &'static [u8], report_unused: bool) -> usize {
         let mut all = self.comment_directives.lock();
         all.push(CommentDirectives {
@@ -34,15 +34,15 @@ impl Shared {
         all.len() - 1
     }
 
-    /// Adds to those that [`Shared::new_comment_directives`] has made as `at`.
+    /// Adds to the directives that [`Shared::new_comment_directives`] created at index `at`.
     pub fn comment_directives(&self, at: usize, add: impl FnOnce(&mut CommentDirectives)) {
         if let Some(it) = self.comment_directives.lock().get_mut(at) {
             add(it);
         }
     }
 
-    /// The processor's `postprocess`: each [`CommentDirectives`], in the order in which they were made, removes what it
-    /// disables from what the one before has left. `messages` are sorted. Returns what is left, and what is removed.
+    /// The processor's `postprocess`: each [`CommentDirectives`], in creation order, removes what it disables from what
+    /// the previous one left. `messages` are sorted. Returns the remaining messages and the removed ones.
     pub fn filter(&self, messages: Vec<LintMessage>) -> (Vec<LintMessage>, Vec<LintMessage>) {
         let all = self.comment_directives.lock();
         let mut removed = Vec::new();
@@ -54,7 +54,7 @@ impl Shared {
 }
 
 impl<'a> File<'a> {
-    /// See [`Shared`]. Set before anything is asked of the file.
+    /// See [`Shared`]. Set before anything is queried on the file.
     pub fn set_svelte_shared(&self, shared: &'a Shared) {
         self.svelte_shared.set(Some(shared));
     }
@@ -74,7 +74,7 @@ pub struct Loc {
 }
 
 impl Loc {
-    /// Of `offset` in `component`.
+    /// The location of `offset` in `component`.
     pub fn of(component: &super::Component, offset: u32) -> Loc {
         let at = component.position(offset);
         Loc {
@@ -84,14 +84,14 @@ impl Loc {
     }
 }
 
-/// Which rules a directive is about.
+/// The rules a directive applies to.
 #[derive(Clone)]
 pub enum Rules {
-    /// One, by its id.
+    /// One rule, by id.
     Named(Box<[u8]>),
-    /// `ALL_RULES` of `svelte/comment-directive`.
+    /// `svelte/comment-directive`'s `ALL_RULES`.
     All,
-    /// `isIgnoreRule` of `svelte/system`.
+    /// `svelte/system`'s `isIgnoreRule`.
     Ignored(Arc<IgnoreWarnings>),
 }
 
@@ -104,7 +104,7 @@ impl Rules {
         }
     }
 
-    /// The `targetRule` of a block: `None` is `ALL`.
+    /// A block's `targetRule`. `None` means `ALL`.
     fn target(&self) -> Option<&[u8]> {
         match self {
             Rules::Named(name) => Some(name),
@@ -113,27 +113,27 @@ impl Rules {
     }
 }
 
-/// `settings.svelte.ignoreWarnings`, which `svelte/system` has read.
+/// `settings.svelte.ignoreWarnings`, as `svelte/system` read it.
 pub struct IgnoreWarnings(pub Vec<IgnoreWarning>);
 
 pub enum IgnoreWarning {
     Id(Box<[u8]>),
-    /// `"/pattern/flags"`. With the `g` or `y` flag `test` starts at `lastIndex` and moves it, as in JavaScript: in UTF-16 code
-    /// units of the id that it tests, which is the next one's too. Without the `u` flag it can be between the two halves of a
-    /// character.
+    /// `"/pattern/flags"`. With the `g` or `y` flag, `test` starts at `lastIndex` and advances it, as in JavaScript, in
+    /// UTF-16 code units of the id it tests, which the next id starts from too. Without the `u` flag it can stop
+    /// between the two halves of a character.
     Pattern {
         regex: Regex,
         last_index: AtomicU32,
     },
 }
 
-/// `RE_REGEXP_STR` of `utils/regexp.js`.
+/// `utils/regexp.js`'s `RE_REGEXP_STR`.
 static PATTERN: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::literal(r"/^\/(.+)\/([A-Za-z]*)$/u"));
 
 impl IgnoreWarning {
-    /// `toRegExp` of eslint-plugin-svelte: `"/pattern/flags"` is a pattern, anything else a text to be equal to. `Err`: what
-    /// `new RegExp` throws, in V8's words.
+    /// eslint-plugin-svelte's `toRegExp`: `"/pattern/flags"` is a pattern, and anything else is a text to compare for
+    /// equality. `Err` holds what `new RegExp` throws, in V8's words.
     pub fn of(item: &[u8]) -> Result<IgnoreWarning, Vec<u8>> {
         let Some(parts) = PATTERN.exec_at(item, 0) else {
             return Ok(IgnoreWarning::Id(item.into()));
@@ -158,7 +158,7 @@ impl IgnoreWarning {
 }
 
 impl IgnoreWarnings {
-    /// Whether one of them is `id`, or matches it: `some((r) => r.test(id))`.
+    /// True if one of them equals or matches `id`: `some((r) => r.test(id))`.
     pub fn test(&self, id: &[u8]) -> bool {
         self.0.iter().any(|it| match it {
             IgnoreWarning::Id(ignored) => **ignored == *id,
@@ -185,7 +185,7 @@ enum Kind {
     Disable,
 }
 
-/// The key of the maps of `CommentDirectives`: an id, or `COMPUTED` for the rules that a function picks.
+/// The key of `CommentDirectives`' maps: an id, or `COMPUTED` for the rules a function selects.
 #[derive(PartialEq, Eq)]
 enum Key {
     Id(Box<[u8]>),
@@ -201,7 +201,7 @@ impl Key {
     }
 }
 
-/// A directive's number, by which it is known as used, and its `define.loc`.
+/// A directive's index, which marks it as used and finds its `define.loc`.
 type Number = usize;
 
 struct LineDisable {
@@ -220,9 +220,9 @@ struct Block {
 pub struct CommentDirectives {
     rule_id: &'static [u8],
     report_unused: bool,
-    /// `define.loc` of each directive, by its number.
+    /// Each directive's `define.loc`, by index.
     defines: Vec<Loc>,
-    /// `lineDisableDirectives`: by key, then by line. Maps in the order of insertion.
+    /// `lineDisableDirectives`: by key, then by line. Maps in insertion order.
     lines: Vec<(Key, Vec<(u32, Vec<LineDisable>)>)>,
     /// `blockDirectives`
     blocks: Vec<(Key, Vec<Block>)>,
@@ -285,7 +285,7 @@ impl CommentDirectives {
         }
     }
 
-    /// `getFromRule`: what is about `id` by its name, then what is about rules that a function picks.
+    /// `getFromRule`: the entries for `id` by name, then the entries for rules a function selects.
     fn of_rule<'s, T>(map: &'s [(Key, T)], id: &[u8]) -> impl Iterator<Item = &'s T> {
         let named = map
             .iter()
@@ -294,7 +294,7 @@ impl CommentDirectives {
         named.into_iter().chain(computed).map(|it| &it.1)
     }
 
-    /// `filterMessages`. What it removes goes to `removed`.
+    /// `filterMessages`. Removed messages go to `removed`.
     fn filter(
         &self,
         messages: Vec<LintMessage>,
@@ -302,7 +302,7 @@ impl CommentDirectives {
     ) -> Vec<LintMessage> {
         let mut used = vec![false; self.defines.len()];
         if self.report_unused {
-            // An enable directive is used where a disable directive before it is in effect.
+            // An enable directive is used if a disable directive before it is in effect.
             let mut all: Vec<&Block> = self.blocks.iter().flat_map(|it| &it.1).collect();
             all.sort_by(|a, b| compare(b.loc, a.loc));
             let mut enables: Vec<&Block> = Vec::new();
@@ -329,7 +329,7 @@ impl CommentDirectives {
                 }
             }
         }
-        // The blocks of each key, the last first: in the order of `getFromRule(..).sort(comparePos).reverse()`.
+        // Each key's blocks, last first: the order of `getFromRule(..).sort(comparePos).reverse()`.
         let blocks: Vec<Vec<&Block>> = (self.blocks.iter())
             .map(|(_, list)| {
                 let mut list: Vec<&Block> = list.iter().collect();
@@ -358,7 +358,7 @@ impl CommentDirectives {
             .filter(|it| *it.0)
             .map(|it| *it.1)
             .collect();
-        // The column of a message counts from 1.
+        // A message's column counts from 1.
         let is_used = |it: &LintMessage| {
             (used_at.iter())
                 .any(|at| at.line == it.line && i64::from(at.column) == i64::from(it.column) - 1)
@@ -374,7 +374,7 @@ impl CommentDirectives {
         kept
     }
 
-    /// `isEnable` of a message of the rule `id`. `blocks`: those of each key of `self.blocks`, the last first.
+    /// `isEnable` for a message of the rule `id`. `blocks` holds each key's blocks from `self.blocks`, last first.
     fn is_enabled(
         &self,
         message: &LintMessage,
@@ -391,7 +391,7 @@ impl CommentDirectives {
                 }
             }
         }
-        // Those about `id` by its name, then those about rules that a function picks, where two are at one place.
+        // The entries for `id` by name, then the ones for rules a function selects, when two are at the same position.
         let at_key = |is: &dyn Fn(&Key) -> bool| {
             let at = self.blocks.iter().position(|it| is(&it.0));
             at.and_then(|it| blocks.get(it))
@@ -405,7 +405,7 @@ impl CommentDirectives {
             (Some(_), _) => named.next(),
             (None, _) => computed.next(),
         });
-        // The column of a message counts from 1, that of a `loc` from 0, as upstream compares them.
+        // A message's column counts from 1 and a `loc`'s from 0, and upstream compares them as is.
         let at = (i64::from(message.line), i64::from(message.column));
         for block in in_order {
             if at < (i64::from(block.loc.line), i64::from(block.loc.column)) {

@@ -340,9 +340,9 @@ impl<'a> VNode<'a> {
         })
     }
 
-    /// How many children of its parent that ESLint visits before it have its range, which is `span` in the program:
-    /// [`Diagnostic::twin`](crate::context::Diagnostic::twin). Of `{a}` in a component the program has the value, the key is
-    /// ESLint's alone.
+    /// The number of its parent's children that ESLint visits before it and that have its range, which is `span` in the
+    /// program: [`Diagnostic::twin`](crate::context::Diagnostic::twin). For `{a}` in a component, the program has the
+    /// value, and the key only exists in ESLint's tree.
     pub(crate) fn twin(self, span: Span) -> u8 {
         let file = self.file();
         if let Some((owner, code)) = file.svelte_owner(self.base)

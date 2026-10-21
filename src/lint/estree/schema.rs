@@ -83,7 +83,7 @@ macro_rules! estree_schema {
                 match self { $(NodeType::$name => stringify!($name)),* }
             }
 
-            /// The key of a listener that ESLint calls on leaving such a node.
+            /// The key of a listener ESLint calls when leaving such a node.
             pub(crate) const fn exit_name(self) -> &'static str {
                 match self { $(NodeType::$name => concat!(stringify!($name), ":exit")),* }
             }
@@ -1248,7 +1248,7 @@ estree_schema! {
     TSReadonlyKeyword [] (v) {}
     TSStaticKeyword [] (v) {}
 
-    // ───────────────────────────── of svelte-eslint-parser: see `svelte.rs` ─────────────────────────────
+    // ───────────────────────────── svelte-eslint-parser's: see `svelte.rs` ─────────────────────────────
 
     SvelteScriptElement [] (v) {
         node Name = child(v, Role::Name);

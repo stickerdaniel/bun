@@ -260,7 +260,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// The [view](File::view) of the file hides it from rules, and what is in it takes its place.
+    /// True if the file's [view](File::view) hides it from rules, and its contents take its place.
     pub fn is_hidden(self) -> bool {
         match (self, self.file().view()) {
             (Node::File(_), _) | (_, None) => false,
@@ -268,7 +268,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// `parent`, or if the view of the file hides it, the nearest of its ancestors that it does not hide.
+    /// `parent`, or if the file's view hides that, the nearest ancestor it doesn't hide.
     #[inline]
     fn seen(self, parent: Node<'a>) -> Node<'a> {
         match self.file().view() {
@@ -461,7 +461,7 @@ impl<'a> Expr<'a> {
         Node::Expr(self).seen(self.parent_in_program())
     }
 
-    /// The same, with what the view of the file hides.
+    /// Same, but including what the file's view hides.
     #[inline]
     pub(crate) fn parent_in_program(self) -> Node<'a> {
         let file = self.file;
@@ -545,7 +545,7 @@ impl<'a> Stmt<'a> {
         Node::Stmt(self).seen(self.parent_in_program())
     }
 
-    /// The same, with what the view of the file hides.
+    /// Same, but including what the file's view hides.
     #[inline]
     pub(crate) fn parent_in_program(self) -> Node<'a> {
         let file = self.file;

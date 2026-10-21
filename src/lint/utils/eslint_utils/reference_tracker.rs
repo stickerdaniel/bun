@@ -239,8 +239,8 @@ fn with<'m>(path: &Path<'m>, name: &'m str) -> Path<'m> {
     path
 }
 
-/// What a walk calls with each reference that it finds, in the order of upstream's generator, and with the stack as it is
-/// when that generator yields it.
+/// What a walk calls with each reference it finds, in upstream's generator order, with the stack as it is when that
+/// generator yields it.
 type OnFound<'a, 'm, 'w> = &'w mut dyn FnMut(TrackedReference<'a, 'm>, &mut SharedStack<'a>);
 
 struct Walk<'a, 'm, 'w> {
@@ -248,16 +248,16 @@ struct Walk<'a, 'm, 'w> {
     /// The variables whose references are being followed.
     variables: SharedStack<'a>,
     found: Vec<TrackedReference<'a, 'm>>,
-    /// `variables` when the first was found.
+    /// `variables` when the first one was found.
     followed_at_first: Option<SharedStack<'a>>,
-    /// Takes what is found in place of `found`.
+    /// Receives the findings instead of `found`.
     on_found: Option<OnFound<'a, 'm, 'w>>,
 }
 
-/// `variableStack` of one of upstream's trackers, which all of its generators share. Each pushes the variable whose
-/// references it follows and pops the last one when it is done, whatever that is then. A generator asked only for its
-/// first reference, as in `!tracker.iteratePropertyReferences(node, map).next().done`, is never done: what it pushed stays,
-/// and the generators after it pass over those variables, until one that started before it pops them.
+/// The `variableStack` of one of upstream's trackers, which all its generators share. Each one pushes the variable
+/// whose references it follows and, when done, pops the last one, whatever that is by then. A generator only asked for
+/// its first reference, as in `!tracker.iteratePropertyReferences(node, map).next().done`, never finishes: what it
+/// pushed stays, and later generators skip those variables until one that started before it pops them.
 #[derive(Clone, Default)]
 pub struct SharedStack<'a>(SmallVec<[Variable<'a>; 4]>);
 
@@ -294,9 +294,9 @@ impl<'a> ReferenceTracker<'a> {
         self.global_references(map, self.walk())
     }
 
-    /// [`iterate_global_references`](Self::iterate_global_references) as a `for .. of` loop of upstream goes through it: the
-    /// body, `on_found`, runs where the generator yields, with the [`SharedStack`] of the tracker as it is there. What the
-    /// body leaves on it, the generator passes over, and pops in its place.
+    /// [`iterate_global_references`](Self::iterate_global_references) the way an upstream `for .. of` loop iterates it:
+    /// the body, `on_found`, runs where the generator yields, with the tracker's [`SharedStack`] as it is there.
+    /// Whatever the body leaves on it, the generator skips, and pops in its place.
     pub fn for_each_global_reference<'m>(
         &self,
         map: &'m dyn Trace<'m>,
@@ -472,8 +472,8 @@ impl<'a> ReferenceTracker<'a> {
         walk.found
     }
 
-    /// [`iterate_property_references`](Self::iterate_property_references) of the tracker whose generators have left `stack`.
-    /// Gone through to the end, or left with `return`, it pops all that it pushes.
+    /// [`iterate_property_references`](Self::iterate_property_references) for the tracker whose generators left
+    /// `stack`. Iterated to the end, or exited with `return`, it pops everything it pushes.
     pub fn iterate_property_references_on<'m>(
         &self,
         expr: Expr<'a>,
@@ -486,8 +486,8 @@ impl<'a> ReferenceTracker<'a> {
         walk.found
     }
 
-    /// `tracker.iteratePropertyReferences(expr, map).next().value` of the tracker whose generators have left `stack`. A
-    /// generator that finds one is left there, with what it has pushed.
+    /// `tracker.iteratePropertyReferences(expr, map).next().value` for the tracker whose generators left `stack`. A
+    /// generator that finds one is abandoned there, with what it pushed.
     pub fn first_property_reference<'m>(
         &self,
         expr: Expr<'a>,
@@ -621,7 +621,7 @@ impl<'a, 'm> Walk<'a, 'm, '_> {
                 self.property_references(identifier, path, map);
             }
         }
-        // The last, which is this variable unless a body has left a generator.
+        // The last one, which is this variable unless a body abandoned a generator.
         self.variables.0.pop();
     }
 
@@ -684,7 +684,7 @@ impl<'a, 'm> Walk<'a, 'm, '_> {
                     Target::Pat(pat) => pat.symbol(),
                     Target::Expr(e) => find_variable_of(e),
                 };
-                // Of a component, what only the lowering declares is no variable: the `$x` of a store.
+                // In a component, what only the lowering declares isn't a variable: a store's `$x`.
                 let symbol = symbol.filter(|&it| {
                     self.file.view().is_none() || self.file.svelte_variable_of(it).is_some()
                 });

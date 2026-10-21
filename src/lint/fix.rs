@@ -447,7 +447,7 @@ impl Fix {
 
 pub trait IntoFix {
     /// ESLint's `mergeFixes`: merges all the fixes into one. Returns `None` if there are none, or if two overlap.
-    /// `domain`: what text they are in.
+    /// `domain` is the text they're in.
     fn into_fix(self, file: &File, domain: Domain) -> Option<Fix>;
 
     /// Returns the fix that was created first.

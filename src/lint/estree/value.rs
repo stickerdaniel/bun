@@ -120,7 +120,7 @@ pub(crate) enum Object<'a> {
     },
     /// The `regex` of a `Literal`
     Regex { pattern: &'a [u8], flags: &'a [u8] },
-    /// The `modifiers` of a `SvelteDirectiveKey`: a list of strings, those of `on:click|once`.
+    /// A `SvelteDirectiveKey`'s `modifiers`: a list of strings, like the ones in `on:click|once`.
     Modifiers(crate::ast::svelte::SvelteNode<'a>),
 }
 
@@ -222,7 +222,7 @@ enum Inner<'a> {
         outermost: Expr<'a>,
     },
     JsxChildren(Expr<'a>, JsxChildren<'a>),
-    /// Children of a node of a component.
+    /// A component node's children.
     Svelte(super::svelte::Children<'a>),
 }
 

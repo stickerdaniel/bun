@@ -339,8 +339,8 @@ struct ConfigObject {
     source: Option<Json>,
     /// `$parser`
     parser_location: Option<Json>,
-    /// `$parsers`: what `parserMetadata` in `evaluate-eslint.js` says of the parsers by `lang`, before the objects are
-    /// merged. See [`ResolvedConfig::parser_names`].
+    /// `$parsers`: what `parserMetadata` in `evaluate-eslint.js` reports about the parsers by `lang`, before the
+    /// objects are merged. See [`ResolvedConfig::parser_names`].
     parser_names: Option<Json>,
     /// `$changesLinter`: see [`ResolvedConfig::changes_linter`].
     changes_linter: bool,
@@ -1654,7 +1654,7 @@ impl Config {
         config.parser_module = (parser_location.and_then(|it| it.get(b"module")))
             .and_then(Json::as_str)
             .map(Box::from);
-        // By `lang`, as the options merge them, and then what ESLint's `getObjectId` makes of each.
+        // By `lang`, as the options merge them, then each one's id from ESLint's `getObjectId`.
         let mut parsers = Vec::new();
         for &index in indices {
             if let Some(object) = self.objects.get(index as usize)
@@ -1943,8 +1943,8 @@ impl Config {
     }
 }
 
-/// ESLint's `getObjectId` of a parser that the merged `$parsers` say this of: `name@version`, or the name. A string is the
-/// name.
+/// ESLint's `getObjectId` for a parser that the merged `$parsers` describe this way: `name@version`, or the name. A
+/// string is the name.
 fn parser_id(parser: &Json) -> Option<Box<[u8]>> {
     let Json::Object(_) = parser else {
         return parser.as_str().map(Box::from);
