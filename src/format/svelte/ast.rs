@@ -50,7 +50,7 @@ pub struct Expression {
     pub(crate) from: u32,
     /// The node with its surrounding parentheses, plus the comments before, between and after them.
     pub outer: Span,
-    /// svelte-eslint-parser's `hasTypeInfo`: it says its type itself, so that no type is given to it.
+    /// svelte-eslint-parser's `hasTypeInfo`: true if it states its own type, so no type is given to it.
     pub has_type_info: bool,
 }
 
@@ -66,7 +66,7 @@ impl Expression {
         }
     }
 
-    /// Where the first of its leading comments starts, or else where it starts.
+    /// The start of its first leading comment, or otherwise its own start.
     pub fn from(self) -> u32 {
         self.from
     }
@@ -169,11 +169,11 @@ pub struct Element<'a> {
     /// The span of the `this` attribute, if its value has several parts and `this` above is only the first:
     /// `this="h{level}"`.
     pub(crate) multipart_this_attribute: Option<Span>,
-    /// The attribute `this` of `<svelte:component>` and `<svelte:element>`, which is not among `attributes`.
+    /// The `this` attribute of `<svelte:component>` and `<svelte:element>`, which isn't in `attributes`.
     pub this_definition: Option<Id>,
     /// Offset of the start tag's `>` or `/>`.
     pub start_tag_end: u32,
-    /// The start tag ends with `/>`.
+    /// True if the start tag ends with `/>`.
     pub is_self_closing: bool,
 }
 
@@ -286,12 +286,12 @@ pub struct Tree<'a> {
     pub(crate) comments: Vec<Comment>,
     /// The plugin's `_svelte_ts` (a `<script>` or `<style>` has `lang="ts"`), or Svelte's `ts`.
     pub(crate) uses_typescript: bool,
-    /// The tags that open the blocks, `{#if a}`, in the order in which they are read.
+    /// The tags that open blocks, `{#if a}`, in reading order.
     pub open_tags: Vec<(Id, Span)>,
-    /// The end tags of the elements and the blocks that have one, `</p>` and `{/if}`, in the order in which they are read. An
-    /// `{:else if}` has the `{/if}` of the block that it is in.
+    /// The end tags of the elements and blocks that have one, `</p>` and `{/if}`, in reading order. An `{:else if}` has
+    /// the `{/if}` of its enclosing block.
     pub end_tags: Vec<(Id, Span)>,
-    /// The tag that each fragment of a clause starts behind: `{:else}`, `{:else if a}`, `{:then v}`, `{:catch e}`.
+    /// The tag that each clause fragment starts after: `{:else}`, `{:else if a}`, `{:then v}`, `{:catch e}`.
     pub clause_tags: Vec<(FragmentId, Span)>,
 }
 
@@ -314,8 +314,8 @@ impl<'a> Tree<'a> {
         self.fragments.get(id as usize).map_or(&[], |it| &it[..])
     }
 
-    /// What is at the top level of the component, in the order in which it is written: the scripts, the style sheet,
-    /// `<svelte:options>` and what is in the fragment.
+    /// The component's top-level nodes in source order: the scripts, the style sheet, `<svelte:options>` and the
+    /// fragment's contents.
     pub fn top_level(&self) -> Vec<Id> {
         let outside = [self.module, self.instance, self.css, self.options];
         let mut all: Vec<Id> = outside.into_iter().flatten().collect();
@@ -325,8 +325,8 @@ impl<'a> Tree<'a> {
     }
 }
 
-/// Where `part` is in `text`, if it is a slice of it: the names that the tree has of the text, like the index of an
-/// `{#each}`, the name of a directive and that of a component, are.
+/// The span of `part` in `text`, if it's a slice of it, as the tree's names are: an `{#each}`'s index, a directive's
+/// name and a component's name.
 pub fn span_in(text: &[u8], part: &[u8]) -> Option<Span> {
     let start = part.as_ptr().addr().checked_sub(text.as_ptr().addr())?;
     let end = start.checked_add(part.len())?;

@@ -741,7 +741,7 @@ pub struct ScannerStopsBuffer {
     planes: Vec<u8>,
     /// The address and the length of the text that `planes` is filled for.
     filled_for: Option<(usize, usize)>,
-    /// A copy of that text, to see that the one found again has not changed.
+    /// A copy of that text, to check that the text found again hasn't changed.
     #[cfg(debug_assertions)]
     filled_text: Vec<u8>,
 }
@@ -778,7 +778,7 @@ impl ScannerStopsBuffer {
         if self.filled_for != Some((text.as_ptr().addr(), text.len())) {
             self.fill(text);
         }
-        // Compared, not scanned again: a text with many parts is found again for each of them.
+        // Compared instead of scanned again, because a text with many parts is found again for each of them.
         #[cfg(debug_assertions)]
         assert!(self.filled_text == text, "the text has changed");
         self.filled(text)

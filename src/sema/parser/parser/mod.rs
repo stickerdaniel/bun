@@ -294,7 +294,7 @@ pub(crate) struct Parser<'a, const GENERAL: bool> {
     pub(crate) first_parse: FirstParse,
     /// True if `report` was called during one of them.
     has_reported: bool,
-    /// That call ends the file, in a speculative parse too: [`Parser::keep_failure`].
+    /// True if that call ends the file, even in a speculative parse: [`Parser::keep_failure`].
     is_failure_kept: bool,
 }
 
@@ -1447,8 +1447,8 @@ impl<'a, const GENERAL: bool> Parser<'a, GENERAL> {
         None
     }
 
-    /// What has failed is the error of the file, though a speculative parse is going on: TypeScript keeps what that has
-    /// read, and reports the error.
+    /// Makes the current failure the file's error, even during a speculative parse: TypeScript keeps what it has read,
+    /// and reports the error.
     pub(crate) fn keep_failure(&mut self) {
         self.is_failure_kept = self.lx.rejection == Some(Rejection::Syntax);
     }

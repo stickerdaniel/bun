@@ -364,15 +364,15 @@ struct Parser<'a, 'j> {
 /// What a component is read for, which decides what its tree has and what its errors say.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum ReadFor {
-    /// `bun fmt`: an error says in our words what is wrong, and where something is not closed it is where that opens ("Syntax
-    /// errors" in `../CLAUDE.md`). A type annotation in a component that is JavaScript is an error that says so.
+    /// `bun fmt`: an error says in our words what's wrong, and for something unclosed it points at where it opens
+    /// ("Syntax errors" in `../CLAUDE.md`). A type annotation in a JavaScript component is an error that says so.
     Formatting,
-    /// `bun lint`: an error is what Svelte throws, where it throws it. The tree also has what only the linter reads: the tags of
-    /// the blocks, the end tags and the clauses, and [`Expression::has_type_info`](super::ast::Expression::has_type_info).
+    /// `bun lint`: an error is what Svelte throws, where it throws it. The tree also has what only the linter reads:
+    /// block tags, end tags and clauses, and [`Expression::has_type_info`](super::ast::Expression::has_type_info).
     Linting,
 }
 
-/// What Svelte puts before a type annotation so that acorn reads it as one: `_ as T`.
+/// What Svelte inserts before a type annotation so acorn reads it as one: `_ as T`.
 const ACORN_INSERT: &[u8] = b"_ as ";
 
 impl<'a> Parser<'a, '_> {
@@ -676,8 +676,8 @@ impl<'a> Parser<'a, '_> {
         if !self.is_typescript && self.read_for == ReadFor::Formatting {
             return fail(Message::TypeScriptInJavaScript, self.index - 1);
         }
-        // Without TypeScript acorn reads the `_` of the insert alone, which ends where the `:` was, and Svelte goes on behind it, in
-        // what is written there.
+        // Without TypeScript, acorn reads only the insert's `_`, which ends where the `:` was, and Svelte continues
+        // after it in the source text.
         if !self.is_typescript {
             self.index = (self.index + 1).saturating_sub(ACORN_INSERT.len());
             return Ok(None);
@@ -993,7 +993,7 @@ impl<'a> Parser<'a, '_> {
             self.index += raw.len();
             let text = self.add_text(text_start, self.index);
             self.tree.fragments[fragment as usize].push(text);
-            // Svelte has read all that is left, and looks for the end tag behind it.
+            // Svelte has read everything that's left, and looks for the end tag after it.
             let end_tag_start = self.index;
             match (self.read_for, name) {
                 (ReadFor::Formatting, _) => {
@@ -1340,7 +1340,7 @@ impl<'a> Parser<'a, '_> {
     }
 
     /// Moves past the first `/<\/script\s*>/` at or after `search`, or the same for `</style`. Returns the span of
-    /// the content before it. Without one Svelte has read all that is left. `start` is the element's start.
+    /// the content before it. Without one, Svelte has read everything that's left. `start` is the element's start.
     fn read_raw_content(
         &mut self,
         end_tag: &[u8],
@@ -1609,7 +1609,7 @@ impl<'a> Parser<'a, '_> {
             return Ok(None);
         }
         let template = self.template();
-        // acorn's `isLet`: `let` that no name or pattern follows is a name, which strict code reserves.
+        // acorn's `isLet`: a `let` not followed by a name or pattern is a name, which strict code reserves.
         if self.matches_word(b"let") {
             let next = template.get(skip_trivia(template, start + 3)).copied();
             let is_declaration = next.is_some_and(|it| {
@@ -1960,7 +1960,7 @@ impl<'a> Parser<'a, '_> {
         }
     }
 
-    /// `close`. `brace`: where the `{` is.
+    /// `close`. `brace` is the position of the `{`.
     fn close(&mut self, brace: usize) -> Result<()> {
         let start = self.index - 1;
         let Some(mut block) = self.current() else {
@@ -1999,14 +1999,14 @@ impl<'a> Parser<'a, '_> {
         Ok(())
     }
 
-    /// [`Tree::end_tags`], where the linter reads the tree.
+    /// [`Tree::end_tags`], when the linter reads the tree.
     fn end_tag(&mut self, id: Id, span: Span) {
         if self.read_for == ReadFor::Linting {
             self.tree.end_tags.push((id, span));
         }
     }
 
-    /// [`Tree::clause_tags`], where the linter reads the tree.
+    /// [`Tree::clause_tags`], when the linter reads the tree.
     fn clause_tag(&mut self, fragment: FragmentId, span: Span) {
         if self.read_for == ReadFor::Linting {
             self.tree.clause_tags.push((fragment, span));
@@ -2027,8 +2027,8 @@ impl<'a> Parser<'a, '_> {
                 self.allow_whitespace();
                 self.index += 1;
             } else {
-                // Only comma-separated identifiers are allowed, plus comments. Svelte refuses at the start of the
-                // first that is no name.
+                // Only comma-separated identifiers are allowed, plus comments. Svelte rejects at the start of the first
+                // one that isn't a name.
                 let span = self.read_whole_expression()?.expression.span;
                 let (after, end) = (self.index, span.end as usize);
                 self.index = span.start as usize;
@@ -2448,7 +2448,7 @@ fn skip_trivia(text: &[u8], mut at: usize) -> usize {
     }
 }
 
-/// `parse(text, { modern: true })`, from the byte `start` on: a byte order mark before it is not given to Svelte.
+/// `parse(text, { modern: true })`, from byte `start` on: a byte order mark before it isn't passed to Svelte.
 pub(crate) fn parse<'a>(
     text: &'a [u8],
     start: usize,

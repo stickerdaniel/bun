@@ -87,7 +87,7 @@ pub struct Services<'c, 'p, 's> {
     symbol_ids: FxHashMap<Key<'c>, SymbolRef>,
     /// Cached results of `properties_of_type` and `signature_info`.
     properties: FxHashMap<TypeId, &'c [SymbolRef]>,
-    /// What `properties_of_type_in_insertion_order` has answered.
+    /// Cached answers of `properties_of_type_in_insertion_order`.
     properties_in_insertion_order: FxHashMap<TypeId, &'c [SymbolRef]>,
     signatures: FxHashMap<SigId, SignatureInfo<'c>>,
     /// Cached results of `type_at_location`. Many rules query the same node, and some query one node from each of its

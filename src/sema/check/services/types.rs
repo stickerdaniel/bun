@@ -428,7 +428,7 @@ impl<'c, 'p, 's> Services<'c, 'p, 's> {
         self.type_to_string_with(ty, enclosing, flags, 0)
     }
 
-    /// `type_to_string` with the members of object types in the order of TypeScript 6, that of
+    /// `type_to_string` with object types' members in TypeScript 6's order, as in
     /// `properties_of_type_in_insertion_order`.
     pub fn type_to_string_in_insertion_order(
         &mut self,
@@ -439,7 +439,7 @@ impl<'c, 'p, 's> Services<'c, 'p, 's> {
         self.type_to_string_with(ty, enclosing, flags, print::INSERTION_ORDER)
     }
 
-    /// `extra_print_flags`: flags of the printer that no `TypeFormatFlags` stands for.
+    /// `extra_print_flags` are printer flags that no `TypeFormatFlags` stands for.
     fn type_to_string_with(
         &mut self,
         ty: TypeId,
