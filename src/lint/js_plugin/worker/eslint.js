@@ -10,6 +10,9 @@ const CONFIGURE_ESLINT = 21;
 
 const NEEDS_ESLINT_CONFIGURATION = "4";
 const NOT_INSTALLED = "5";
+// What ESLint throws while the rules that only it runs lint a file for the other side, where the rules are traced: the id of the
+// rule that it was setting up, or nothing once a listener has run, then a line break, then the message.
+const THROWN_BY_RULES = "8";
 
 // By the directory that it is looked for from: `{ Linter, FlatConfigArray }`, or `null` if it is not installed. `FlatConfigArray`,
 // which the package does not export, is `null` if it is not where it has been since ESLint 8.21.
@@ -171,23 +174,273 @@ async function wholeConfiguration({ FlatConfigArray }, { file, basePath, ignores
   for (const object of added) configs.push(await reviveOverride(object, arrayBase));
   await configs.normalize?.();
   if (configs.getConfig === undefined) return configs;
-  return Object.assign([], { getConfig: name => withoutProcessor(configs.getConfig(name)) });
+  return Object.assign([], { getConfig: name => forLinter(configs.getConfig(name)) });
 }
 
-// By configuration: the same without its `processor`.
-const withoutProcessors = new WeakMap();
+// By configuration: the same as the `Linter` gets it.
+const forLinters = new WeakMap();
 
-// The other side calls the processors, as it does for the files that it lints itself: the `Linter` would call them once more.
-function withoutProcessor(config) {
-  if (config?.processor === undefined) return config;
-  if (!withoutProcessors.has(config)) {
-    const get = (_, key) => {
-      const value = key === "processor" ? undefined : config[key];
-      return typeof value === "function" ? value.bind(config) : value;
-    };
-    withoutProcessors.set(config, new Proxy(config, { get }));
+// The configuration without its `processor`, and with a parser whose errors keep their `column`. The other side calls the
+// processors, as it does for the files that it lints itself: the `Linter` would call them once more.
+function forLinter(config) {
+  if (config === undefined) return config;
+  if (!forLinters.has(config)) {
+    // A language other than JavaScript may take another `parser`, such as a name.
+    const parser = config.languageOptions?.parser;
+    const isParser = typeof parser?.parse === "function" || typeof parser?.parseForESLint === "function";
+    const languageOptions = isParser
+      ? { ...config.languageOptions, parser: withErrorColumns(parser) }
+      : config.languageOptions;
+    const overrides = { processor: undefined, languageOptions };
+    if (typeof config.getRuleDefinition === "function") {
+      overrides.getRuleDefinition = ruleId => traced(config.getRuleDefinition(ruleId));
+    }
+    forLinters.set(config, configWith(config, overrides));
   }
-  return withoutProcessors.get(config);
+  return forLinters.get(config);
+}
+
+// `config` with the properties of `overrides` in place of its own, and its own methods bound to it.
+function configWith(config, overrides) {
+  const get = (_, key) => {
+    if (Object.hasOwn(overrides, key)) return overrides[key];
+    const value = config[key];
+    return typeof value === "function" ? value.bind(config) : value;
+  };
+  return new Proxy(config, { get });
+}
+
+// While the rules that only ESLint runs lint a file for the other side, which merges what they report with what its own rules
+// report: by rule and place, for each report in the order it was made, when ESLint called the listener that made it. Else `null`.
+let reports = null;
+// The listener of a rule that runs: `{ when, node, selector, ofCodePath }`.
+let listening = null;
+// While `reports` is set: whether a rule has been traced, the id of the last rule that ESLint has begun to set up (to make, and to
+// read the listeners of), and whether a listener has run, after which every rule is set up.
+let isTraced = false;
+let settingUp = null;
+let hasListened = false;
+
+// What a message of a rule is reported on, as the other side orders what starts at one place (`ReportedOn`): `when` in a listener on
+// entering a node (0), on leaving it (1), at the end of its code path (2), on leaving the `Program` (3), when the code path of the
+// `Program` ends, which ESLint has after all that (4); whether the node starts before the message; where the node ends; how many of
+// its ancestors have its range, which ESLint enters before it; the key of the listener, whose specificity and then text order the
+// listeners of one node (`null` for an event of a code path, which has none); and where the listener is among those that are called
+// on entering or leaving the node: one of an event of a code path (0) before one of a selector (1), unless the event ends the code
+// path of the node (2).
+const ENTERING = 0;
+const LEAVING = 1;
+const LEAVING_CODE_PATH = 2;
+const AT_THE_END = 3;
+const AFTER_THE_END = 4;
+
+// Of the code path events, those that ESLint calls with the node last, and when.
+const CODE_PATH_EVENTS = new Map([
+  ["onCodePathStart", ENTERING],
+  ["onCodePathEnd", LEAVING_CODE_PATH],
+  ["onCodePathSegmentStart", ENTERING],
+  ["onCodePathSegmentEnd", LEAVING],
+  ["onCodePathSegmentLoop", ENTERING],
+  ["onUnreachableCodePathSegmentStart", ENTERING],
+  ["onUnreachableCodePathSegmentEnd", LEAVING],
+]);
+
+const EVENT = 0;
+const SELECTOR = 1;
+const ENDING = 2;
+
+// Whether ESLint's `CodePathAnalyzer` ends a code path when it leaves `node`: after the listeners of `:exit`.
+function endsCodePath(node) {
+  switch (node.type) {
+    case "Program":
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+    case "StaticBlock":
+      return true;
+    default:
+      return node.parent?.type === "PropertyDefinition" && node.parent.value === node;
+  }
+}
+
+// By rule: the same, whose listeners say when they run, and whose reports are noted in `reports`. Only while `reports` is set.
+const tracedRules = new WeakMap();
+
+function traced(rule) {
+  if (typeof rule?.create !== "function") return rule;
+  let found = tracedRules.get(rule);
+  if (found === undefined) {
+    found = Object.create(rule, { create: { value: context => createTraced(rule, context), enumerable: true } });
+    tracedRules.set(rule, found);
+  }
+  return found;
+}
+
+function createTraced(rule, context) {
+  if (reports === null) return rule.create(context);
+  const ruleId = context.id;
+  isTraced = true;
+  settingUp = ruleId;
+  const report = (...args) => {
+    noteReport(ruleId, args, context.sourceCode?.visitorKeys);
+    return context.report(...args);
+  };
+  let listeners;
+  try {
+    listeners = rule.create(Object.create(context, { report: { value: report } }));
+  } catch (error) {
+    throw asThrownInCreate(error);
+  }
+  if (listeners === null || typeof listeners !== "object") return listeners;
+  // Each is read when ESLint reads it, after `create`: what a getter throws then does not say that the rule failed to load.
+  const wrapped = {};
+  for (const key of Object.keys(listeners)) {
+    const onCodePath = CODE_PATH_EVENTS.get(key);
+    const ofCodePath = onCodePath !== undefined;
+    const when = onCodePath ?? (key.endsWith(":exit") ? LEAVING : ENTERING);
+    const selector = ofCodePath ? null : key;
+    const get = () => {
+      const listener = listeners[key];
+      if (typeof listener !== "function") return listener;
+      return function (...args) {
+        const before = listening;
+        hasListened = true;
+        listening = { when, node: ofCodePath ? args.at(-1) : args[0], selector, ofCodePath };
+        try {
+          return listener.apply(this, args);
+        } finally {
+          listening = before;
+        }
+      };
+    };
+    Object.defineProperty(wrapped, key, { get, enumerable: true });
+  }
+  return wrapped;
+}
+
+// What `create` has thrown, for ESLint's `createRuleListeners`, which sets its `message`. Where it is no object, that throws itself
+// in V8's words, as `thrownInCreate` has them, and not in JavaScriptCore's.
+function asThrownInCreate(error) {
+  if (error === undefined || error === null) {
+    const said = `Cannot read properties of ${error} (reading 'message')`;
+    return {
+      get message() {
+        throw new TypeError(said);
+      },
+    };
+  }
+  if (typeof error === "object" || typeof error === "function") return error;
+  const said = `Cannot create property 'message' on ${typeof error} '${String(error)}'`;
+  return {
+    get message() {
+      return undefined;
+    },
+    set message(_) {
+      throw new TypeError(said);
+    },
+  };
+}
+
+// ESLint's `normalizeMultiArgReportCall` and where the message starts, as its `createProblem` has it.
+function reportContext(args, listening, visitorKeys) {
+  const descriptor =
+    args.length === 1 ? args[0] : typeof args[1] === "string" ? { node: args[0] } : { node: args[0], loc: args[1] };
+  const start = descriptor?.loc ? (descriptor.loc.start ?? descriptor.loc) : descriptor?.node?.loc?.start;
+  const node = listening?.node;
+  if (typeof start?.line !== "number" || !Array.isArray(node?.range) || node.loc === undefined) return;
+  const [line, column] = [start.line, start.column + 1];
+  const isOuter = node.loc.start.line < line || (node.loc.start.line === line && node.loc.start.column + 1 < column);
+  // The code path of the `Program` ends after every listener of `Program:exit`.
+  const leavesProgram = node.type === "Program" && listening.when !== ENTERING;
+  const when = !leavesProgram ? listening.when : listening.ofCodePath ? AFTER_THE_END : AT_THE_END;
+  const [from, to] = node.range;
+  let nesting = 0;
+  for (let it = node.parent; it?.range?.[0] === from && it.range[1] === to; it = it.parent) nesting++;
+  const stage = !listening.ofCodePath
+    ? SELECTOR
+    : listening.when === ENTERING || (listening.when === LEAVING && !endsCodePath(node))
+      ? EVENT
+      : ENDING;
+  return {
+    line,
+    column,
+    on: [when, isOuter ? 1 : 0, node.range[1], nesting, listening.selector, stage, twinOf(node, visitorKeys)],
+  };
+}
+
+function noteReport(ruleId, args, visitorKeys) {
+  const context = reportContext(args, listening, visitorKeys);
+  if (!context) return;
+  const key = `${ruleId}\n${context.line}\n${context.column}`;
+  let noted = reports.get(key);
+  if (noted === undefined) reports.set(key, (noted = []));
+  noted.push(context.on);
+}
+
+// How many children of the parent of `node` that the traversal visits before it have its range: the key of `{a}` before its
+// value.
+function twinOf(node, visitorKeys) {
+  const parent = node.parent;
+  const keys = parent ? visitorKeys?.[parent.type] : undefined;
+  if (!Array.isArray(keys)) return 0;
+  const [from, to] = node.range;
+  let twin = 0;
+  for (const key of keys) {
+    const value = parent[key];
+    for (const child of Array.isArray(value) ? value : [value]) {
+      if (child === node) return twin;
+      if (child?.range?.[0] === from && child.range[1] === to) twin++;
+    }
+  }
+  return 0;
+}
+
+// Gives each of `messages` the `reportedOn` of the report that made it: the first not taken of its rule at its place.
+function addReportedOn(messages) {
+  for (const message of messages) {
+    if (message.ruleId === null) continue;
+    const noted = reports.get(`${message.ruleId}\n${message.line}\n${message.column}`);
+    if (noted?.length) message.reportedOn = noted.shift();
+  }
+}
+
+// By parser: the same, whose errors keep their `column`.
+const withErrorColumnsOf = new WeakMap();
+
+function withErrorColumns(parser) {
+  if (!withErrorColumnsOf.has(parser)) {
+    const methods = {};
+    for (const name of ["parse", "parseForESLint"]) {
+      const method = parser[name];
+      if (typeof method !== "function") continue;
+      const value = (...args) => {
+        try {
+          return method.apply(parser, args);
+        } catch (error) {
+          unhideColumnGetter(error);
+          throw error;
+        }
+      };
+      methods[name] = { value, enumerable: true };
+    }
+    withErrorColumnsOf.set(parser, Object.create(parser, methods));
+  }
+  return withErrorColumnsOf.get(parser);
+}
+
+// JavaScriptCore gives an error an own `column` the first time its `column`, `line` or `stack` is read. It hides a getter of
+// the error's class, such as that of typescript-estree's `TSError`, which ESLint reads for where a parsing error is. Reading the
+// descriptor makes the own one, so deleting it shows the getter for good.
+function unhideColumnGetter(error) {
+  if (typeof error !== "object" || error === null) return;
+  const own = Object.getOwnPropertyDescriptor(error, "column");
+  if (own === undefined || !("value" in own) || own.enumerable || !own.configurable) return;
+  for (let it = Object.getPrototypeOf(error); it !== null; it = Object.getPrototypeOf(it)) {
+    const inherited = Object.getOwnPropertyDescriptor(it, "column");
+    if (inherited === undefined) continue;
+    if (inherited.get !== undefined) delete error.column;
+    return;
+  }
 }
 
 // The configuration of a file. `object`: what is configured for it, as far as that is JSON. `plugins`: by prefix
@@ -208,7 +461,7 @@ async function builtConfiguration({ FlatConfigArray }, { basePath }, { object, p
   if (FlatConfigArray === null) return [config];
   const configs = new FlatConfigArray([config], { basePath });
   await configs.normalize();
-  const merged = configs.getConfig(nodePath.join(basePath, "file"));
+  const merged = forLinter(configs.getConfig(nodePath.join(basePath, "file")));
   // The `Linter` only asks for the configuration of the file.
   return Object.assign([], { getConfig: () => merged });
 }
@@ -276,6 +529,29 @@ function deprecatedRulesOf(config) {
 }
 
 const WITHOUT_FIXES = 1;
+// Only the rules that are named run, and no comment is said to be unused: the other side merges what they report with what its
+// own rules report, and applies the comments to all of it.
+const ONLY = 2;
+// None of the rules that run reads types: the parser is not asked for a program of TypeScript.
+const WITHOUT_TYPES = 4;
+
+// The parser options that make typescript-eslint build a program.
+const TYPED_OPTIONS = ["project", "projectService", "programs"];
+
+// By configuration: the same without what makes a program of TypeScript.
+const withoutTypesOf = new WeakMap();
+
+function withoutTypes(config) {
+  const parserOptions = config?.languageOptions?.parserOptions;
+  if (parserOptions === undefined || !TYPED_OPTIONS.some(it => parserOptions[it])) return config;
+  if (!withoutTypesOf.has(config)) {
+    const untyped = { ...parserOptions };
+    for (const key of TYPED_OPTIONS) delete untyped[key];
+    const languageOptions = { ...config.languageOptions, parserOptions: untyped };
+    withoutTypesOf.set(config, configWith(config, { languageOptions }));
+  }
+  return withoutTypesOf.get(config);
+}
 
 // Whether a message is of one of the rules `aboutLayout`, or says that a comment which disables nothing but them does nothing.
 function isAboutLayout({ ruleId, message }, aboutLayout) {
@@ -286,27 +562,63 @@ function isAboutLayout({ ruleId, message }, aboutLayout) {
 }
 
 // ESLint's `verifyText`, without the fixing, which the other side does. The message: `flags`, the id of the configuration, the length
-// of the path and of what it starts with that is the path of the file on disk, then the path, then the text.
+// of the path, of what it starts with that is the path of the file on disk and of the names of the rules that run, then the path,
+// then those names, each behind a line break, then the text.
 function lintWithEslint() {
-  const { 0: flags, 1: id, 2: pathLength, 3: physicalLength } = messageWords(4);
+  const { 0: flags, 1: id, 2: pathLength, 3: physicalLength, 4: namesLength } = messageWords(5);
   const configuration = eslintConfigurations.get(id);
   if (configuration === undefined) return NEEDS_ESLINT_CONFIGURATION;
-  const { linter, configs, options } = configuration;
-  const name = messageText(16, 16 + pathLength);
+  const { linter, options } = configuration;
+  let { configs } = configuration;
+  const name = messageText(20, 20 + pathLength);
   const how = {
     allowInlineConfig: options.allowInlineConfig,
     filename: name,
   };
+  if ((flags & WITHOUT_TYPES) !== 0 && configs.getConfig !== undefined) {
+    const typed = configs;
+    configs = Object.assign([], { getConfig: name => withoutTypes(typed.getConfig(name)) });
+  }
   if (configs.getConfig !== undefined) how.filterCodeBlock = block => configs.getConfig(block) !== undefined;
   // The rules about layout do not run here either.
-  how.ruleFilter = ({ ruleId, severity }) =>
-    !options.aboutLayout.has(ruleId) && (!options.onlyErrors || severity === 2);
-  if (physicalLength !== pathLength) how.physicalFilename = messageText(16, 16 + physicalLength);
+  const isRun = ({ ruleId, severity }) => !options.aboutLayout.has(ruleId) && (!options.onlyErrors || severity === 2);
+  how.ruleFilter = isRun;
+  let only = null;
+  if ((flags & ONLY) !== 0) {
+    only = new Set(messageText(20 + pathLength, 20 + pathLength + namesLength).split("\n"));
+    how.ruleFilter = it => {
+      const runs = only.has(it.ruleId) && isRun(it);
+      // ESLint asks right before it sets the rule up, also one that has no `create` to trace.
+      if (runs && !hasListened) settingUp = it.ruleId;
+      return runs;
+    };
+    how.reportUnusedDisableDirectives = "off";
+  }
+  if (physicalLength !== pathLength) how.physicalFilename = messageText(20, 20 + physicalLength);
   if ((flags & WITHOUT_FIXES) !== 0) how.disableFixes = true;
   // The `Linter` of ESLint 8 knows no `ruleFilter`: there they have run.
-  const isKept = it => !isAboutLayout(it, options.aboutLayout);
-  const messages = linter.verify(messageText(16 + pathLength), configs, how).filter(isKept);
-  const suppressed = linter.getSuppressedMessages().filter(isKept);
+  const isKept = it =>
+    !isAboutLayout(it, options.aboutLayout) && (only === null || it.ruleId === null || only.has(it.ruleId));
+  if (only !== null) reports = new Map();
+  let messages, suppressed;
+  try {
+    messages = linter.verify(messageText(20 + pathLength + namesLength), configs, how).filter(isKept);
+    suppressed = linter.getSuppressedMessages().filter(isKept);
+    if (only !== null) {
+      addReportedOn(messages);
+      addReportedOn(suppressed);
+    }
+  } catch (error) {
+    // ESLint before 9.24 gives no rule to trace: there the other side only has the message.
+    if (!isTraced) throw error;
+    return THROWN_BY_RULES + (hasListened ? "" : settingUp) + "\n" + messageOf(error);
+  } finally {
+    reports = null;
+    listening = null;
+    isTraced = false;
+    settingUp = null;
+    hasListened = false;
+  }
   const config = configs.getConfig?.(name);
   return DONE + JSON.stringify([messages, suppressed, config === undefined ? [] : deprecatedRulesOf(config)]);
 }

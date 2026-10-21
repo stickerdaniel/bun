@@ -19,6 +19,13 @@ impl<'a> Node<'a> {
         self.children_into(Some(offset), &mut visit);
     }
 
+    /// [`Node::for_each_child`], with the children that the [view](File::view) of the file hides.
+    pub(crate) fn for_each_child_with_hidden(self, mut visit: impl FnMut(Node<'a>)) {
+        if !matches!(self, Node::Expr(e) if e.is_name_or_literal()) {
+            self.children_of_non_leaf_into(None, &mut visit);
+        }
+    }
+
     /// The children, in source order.
     pub fn children(self) -> Vec<Node<'a>> {
         let mut children = Vec::new();
@@ -30,7 +37,28 @@ impl<'a> Node<'a> {
     fn children_into(self, near: Option<u32>, visit: &mut dyn FnMut(Node<'a>)) {
         match self {
             Node::Expr(e) if e.is_name_or_literal() => {}
+            _ if self.file().view().is_some() => self.visible_children_into(near, visit),
             _ => self.children_of_non_leaf_into(near, visit),
+        }
+    }
+
+    /// In a file that has a [view](File::view): the children that it does not hide, and in place of each that it hides, the
+    /// children of that. What is in a hidden child is in its span, so `near` narrows its children too.
+    #[inline(never)]
+    fn visible_children_into(self, near: Option<u32>, visit: &mut dyn FnMut(Node<'a>)) {
+        let mut rest: smallvec::SmallVec<[Node<'a>; 8]> = smallvec::SmallVec::new();
+        self.children_of_non_leaf_into(near, &mut |child| rest.push(child));
+        rest.reverse();
+        while let Some(node) = rest.pop() {
+            if !node.is_hidden() {
+                visit(node);
+                continue;
+            }
+            let first = rest.len();
+            if !matches!(node, Node::Expr(e) if e.is_name_or_literal()) {
+                node.children_of_non_leaf_into(near, &mut |child| rest.push(child));
+            }
+            rest[first..].reverse();
         }
     }
 

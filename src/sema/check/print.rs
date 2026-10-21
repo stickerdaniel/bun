@@ -40,6 +40,9 @@ pub(super) const WRITE_TYPE_PARAMETERS_IN_QUALIFIED_NAME: u32 = 1 << 15;
 pub(super) const WRITE_ARRAY_AS_GENERIC_TYPE: u32 = 1 << 16;
 /// TypeScript has no such flag: `NO_TRUNCATION` truncates after a million characters.
 pub(super) const ANY_LENGTH: u32 = 1 << 17;
+/// Not of the node builder: the members of an object type in the order of TypeScript 6
+/// (`insertion_order_of_props`).
+pub(super) const INSERTION_ORDER: u32 = 1 << 18;
 /// The flags that `typeToString` passes to `typeToStringEx`.
 pub(super) const TYPE_TO_STRING: u32 =
     ALLOW_UNIQUE_ES_SYMBOL_TYPE | USE_ALIAS_DEFINED_OUTSIDE_CURRENT_SCOPE;
@@ -3880,6 +3883,10 @@ impl<'p, 's> Printer<'_, 'p, 's> {
         }
         // `getNamedMembers`: what a class declares precedes what it inherits. Its shape already has that order.
         let properties: Vec<&Prop> = match self.c.data(ty) {
+            _ if self.flags & INSERTION_ORDER != 0 => {
+                let order = self.c.insertion_order_of_props(ty, &shape.props);
+                (order.into_iter().map(|i| &shape.props[i])).collect()
+            }
             TypeData::Ref { .. }
             | TypeData::Anon {
                 origin: Origin::ClassStatic(_),

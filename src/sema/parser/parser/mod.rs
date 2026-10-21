@@ -294,6 +294,8 @@ pub(crate) struct Parser<'a, const GENERAL: bool> {
     pub(crate) first_parse: FirstParse,
     /// True if `report` was called during one of them.
     has_reported: bool,
+    /// That call ends the file, in a speculative parse too: [`Parser::keep_failure`].
+    is_failure_kept: bool,
 }
 
 /// `isAnExternalModuleIndicatorNode`
@@ -816,6 +818,7 @@ impl<'a, const GENERAL: bool> Parser<'a, GENERAL> {
             has_reported: false,
             failed_at: (T::Eof, 0),
             was_abandoned_at: None,
+            is_failure_kept: false,
         }
     }
 
@@ -1432,7 +1435,7 @@ impl<'a, const GENERAL: bool> Parser<'a, GENERAL> {
                 return result;
             }
             None => self.was_abandoned_at = None,
-            Some(Rejection::Syntax) => {
+            Some(Rejection::Syntax) if !self.is_failure_kept => {
                 self.lx.rejection = None;
                 self.was_abandoned_at = Some(self.failed_at);
             }
@@ -1442,6 +1445,12 @@ impl<'a, const GENERAL: bool> Parser<'a, GENERAL> {
         self.has_reported = had_reported;
         self.rollback(&checkpoint);
         None
+    }
+
+    /// What has failed is the error of the file, though a speculative parse is going on: TypeScript keeps what that has
+    /// read, and reports the error.
+    pub(crate) fn keep_failure(&mut self) {
+        self.is_failure_kept = self.lx.rejection == Some(Rejection::Syntax);
     }
 
     /// `lookAhead` for a test that parses. Everything it built is discarded. Kept out of line like `try_parse`.

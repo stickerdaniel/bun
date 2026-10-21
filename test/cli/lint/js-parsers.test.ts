@@ -1,8 +1,18 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { bunEnv, bunExe, isASAN, isDebug, normalizeBunSnapshot, tempDir } from "harness";
-import { readFileSync } from "node:fs";
+import { bunEnv, bunExe, isASAN, isDebug, isWindows, normalizeBunSnapshot, tempDir } from "harness";
+import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { endChildren, spawn } from "../children";
+import scopesOfParser from "./oracle/svelte-scopes.expected.json";
+import { cases as scopeCases, differences as scopeDifferences } from "./oracle/svelte-scopes.mjs";
+import scopeWitnesses from "./oracle/svelte-scopes.witnesses.json";
+import typesOrderExpected from "./oracle/types-order.expected.json";
+import {
+  linted as typesOrderLinted,
+  projectFiles as typesOrderFiles,
+  shown as typesOrderShown,
+} from "./oracle/types-order.mjs";
 
 afterAll(endChildren);
 
@@ -18,11 +28,19 @@ const env = {
   FORCE_COLOR: undefined,
 };
 
-async function lint(files: Record<string, string | Buffer>, args: string[], reads: string[] = [], stdin?: string) {
+async function lint(
+  files: Record<string, string | Buffer>,
+  args: string[],
+  reads: string[] = [],
+  variables: Record<string, string> = {},
+  stdin?: string,
+  before?: (dir: string) => void,
+) {
   using dir = tempDir("bun-lint-js-parsers", files);
+  before?.(String(dir));
   await using proc = spawn({
     cmd: [bunExe(), "lint", ...(args.includes("--threads") ? [] : ["--threads", "2"]), ...args],
-    env,
+    env: { ...env, ...variables },
     cwd: String(dir),
     stdin: stdin === undefined ? "ignore" : Buffer.from(stdin),
     stdout: "pipe",
@@ -61,6 +79,11 @@ function summary(json: string) {
 // Each thread that needs JavaScript starts a VM, which takes seconds in a debug build.
 // The tests are concurrent, so on a slow machine one of them can take as long as the whole file.
 const timeout = isDebug || isASAN ? 120_000 : 60_000;
+
+// Components whose residual is typed go to several engines, the lanes: as many as fit into half of BUN_LINT_MEMORY when each takes
+// 12 GB (`TYPED_LANE` in src/runtime/cli/lint_js.rs) beside the 2 GiB of each other engine, 8 GiB at most here, and no more than
+// one for 16 components. This leaves `count` lanes. With 0 not even one fits, and the first engine lints them.
+const lanes = (count: number) => ({ BUN_LINT_MEMORY: String(count ? 2 * (count * 12e9 + 11.4e9) : 2 ** 31) });
 
 // Debug builds are 10 to 100 times slower, so the big inputs are smaller there.
 const many = (count: number) => (isDebug || isASAN ? count / 10 : count);
@@ -343,18 +366,20 @@ const eslintPackage = {
   "node_modules/eslint/index.js": `
     exports.Linter = class Linter {
       #suppressed = [];
-      verify(text, [config], { filename, disableFixes }) {
+      verify(text, [config], { filename, disableFixes, ruleFilter = () => true }) {
         const [prefix, name] = (config.language ?? "@/js").split("/");
-        const { ast } =
+        const { ast, services } =
           prefix === "@"
             ? config.languageOptions.parser.parseForESLint(text, config.languageOptions.parserOptions)
             : config.plugins[prefix].languages[name].parse({ body: text, path: filename }, config);
         const messages = [];
         for (const [ruleId, [severity, ...options]] of Object.entries(config.rules)) {
-          const [plugin, rule] = ruleId.split("/");
+          if (!ruleFilter({ ruleId, severity })) continue;
+          const at = ruleId.indexOf("/");
+          const [plugin, rule] = [ruleId.slice(0, at), ruleId.slice(at + 1)];
           const report = ({ line, message, fix }) =>
             messages.push({ ruleId, severity, message, line, column: 1, ...(fix && !disableFixes ? { fix } : {}) });
-          config.plugins[plugin].rules[rule].create({ options, filename, settings: config.settings, report }).Line?.(ast);
+          config.plugins[plugin].rules[rule].create({ options, filename, settings: config.settings, sourceCode: { parserServices: services }, report }).Line?.(ast);
         }
         const isOff = it => ast.lines[it.line - 1].endsWith("# off");
         this.#suppressed = messages.filter(isOff).map(it => ({ ...it, suppressions: [{ kind: "directive", justification: "" }] }));
@@ -447,6 +472,43 @@ describe.concurrent("bun lint with languages", () => {
       );
       expect(summary(result.raw)).toMatchInlineSnapshot(`"c.vue: 2:1 lines/no-tabs tab p 8 v c.vue [fix 11,12 " "]"`);
       expect(result.stderr).toContain("the eslint package linted 1 files");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // A language reads its own options: there `parser` need not be a JavaScript parser.
+  test(
+    "so is a file in a language whose option `parser` is a name",
+    async () => {
+      // That `Linter` takes the configuration from a config array.
+      const linter = eslintPackage["node_modules/eslint/index.js"]
+        .replace("verify(text, [config], ", "verify(text, configs, ")
+        .replace("const [prefix, name]", "const config = configs.getConfig(filename);\n        const [prefix, name]");
+      const files = {
+        ...eslintPackage,
+        ...lines,
+        "node_modules/eslint/index.js": linter,
+        "node_modules/eslint/lib/config/flat-config-array.js": `
+          exports.FlatConfigArray = class extends Array {
+            constructor(configs) {
+              super();
+              this.push(...configs);
+            }
+            normalize() {}
+            getConfig() {
+              return this.reduce((merged, it) => ({ ...merged, ...it, rules: { ...merged.rules, ...it.rules } }), {});
+            }
+          };`,
+        "eslint.config.mjs": `
+          import lines from "./lines.mjs";
+          export default [{ files: ["**/*.txt"], plugins: { lines }, language: "lines/text", languageOptions: { parser: "tabs", width: 4 }, settings: { name: "s" }, rules: { "lines/no-tabs": ["error", "o"] } }];`,
+      };
+      const result = await lint(files, ["-f", "json", "b.txt"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "b.txt: 2:1 lines/no-tabs tab o 4 s b.txt [fix 4,5 " "]
+        b.txt: 3:1 lines/no-tabs tab o 4 s b.txt [fix 10,11 " "] [suppressed: ]"
+      `);
       expect(result.exitCode).toBe(1);
     },
     timeout,
@@ -1887,7 +1949,7 @@ describe.concurrent("bun lint with the built-in JSON languages", () => {
         test("--stdin", async () => {
           const results = await Promise.all(
             both(language).map(files =>
-              lint(files, ["--stdin", "--stdin-filename", it.needy, "-f", "json"], [], String(files[it.needy])),
+              lint(files, ["--stdin", "--stdin-filename", it.needy, "-f", "json"], [], {}, String(files[it.needy])),
             ),
           );
           for (const result of results) {
@@ -2907,4 +2969,7423 @@ describe.concurrent("bun lint with an .oxlintrc.json", () => {
     `);
     expect(result.exitCode).toBe(1);
   });
+});
+
+// svelte-eslint-parser as the configuration knows it: by its name. Linted natively, nothing calls it. The package `eslint`, which
+// lints what is not linted natively, would.
+const svelteParser = {
+  ...eslintPackage,
+  "node_modules/svelte-eslint-parser/package.json": JSON.stringify({
+    name: "svelte-eslint-parser",
+    version: "1.9.0",
+    main: "index.js",
+  }),
+  "node_modules/svelte-eslint-parser/index.js": `
+    module.exports = { meta: { name: "svelte-eslint-parser", version: "1.9.0" }, parseForESLint() { throw new Error("parsed in JavaScript"); } };`,
+};
+
+// A namespace that ESLint takes for that of @typescript-eslint/parser.
+const typescriptParser = {
+  "node_modules/@typescript-eslint/parser/package.json": JSON.stringify({
+    name: "@typescript-eslint/parser",
+    version: "8.71.1",
+    main: "index.js",
+  }),
+  "node_modules/@typescript-eslint/parser/index.js": `
+    module.exports = { meta: { name: "typescript-eslint/parser", version: "8.71.1" }, parseForESLint() { throw new Error("parsed in JavaScript"); } };`,
+};
+
+function component(text: string, rules: Record<string, unknown>) {
+  return {
+    ...svelteParser,
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      export default [{ files: ["**/*.svelte"], languageOptions: { parser }, rules: ${JSON.stringify(rules)} }];`,
+    "a.svelte": text,
+  };
+}
+
+// eslint-plugin-svelte with `rules`, the source of an object of rules. Its rules that are not here only ESLint runs on a
+// component, on what svelte-eslint-parser reads, under any name that a configuration gives the plugin.
+function sveltePackage(rules: string) {
+  return {
+    "node_modules/eslint-plugin-svelte/package.json": JSON.stringify({
+      name: "eslint-plugin-svelte",
+      version: "3.23.1",
+      main: "index.js",
+    }),
+    "node_modules/eslint-plugin-svelte/index.js": `
+      module.exports = { meta: { name: "eslint-plugin-svelte", version: "3.23.1" }, rules: ${rules} };`,
+  };
+}
+
+// The rule `local/shout`, which only ESLint runs: a rule of eslint-plugin-svelte that is not here, on what svelte-eslint-parser
+// reads, here the lines that the fake `eslint` lints. It reports each line that says LOUD, and fixes it.
+const shout = `{
+  create: ({ report }) => ({
+    Line({ lines }) {
+      let start = 0;
+      for (const [i, line] of lines.entries()) {
+        const at = line.indexOf("LOUD");
+        if (at !== -1) report({ line: i + 1, message: "Shouting.", fix: { range: [start + at, start + at + 4], text: "soft" } });
+        start += line.length + 1;
+      }
+    },
+  }),
+}`;
+
+function shouting(text: string, rules: Record<string, unknown>) {
+  return {
+    ...component(text, rules),
+    ...sveltePackage(`{ shout: ${shout} }`),
+    "node_modules/svelte-eslint-parser/index.js": `
+      module.exports = { meta: { name: "svelte-eslint-parser", version: "1.9.0" }, parseForESLint: text => ({ ast: { lines: text.split("\\n") } }) };`,
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      import local from "eslint-plugin-svelte";
+      export default [{
+        files: ["**/*.svelte"],
+        languageOptions: { parser },
+        plugins: { local },
+        linterOptions: { reportUnusedDisableDirectives: "error" },
+        rules: ${JSON.stringify(rules)},
+      }];`,
+  };
+}
+
+const shouted = `<script>
+  // eslint-disable-next-line local/shout
+  let a = "LOUD";
+  let b = "LOUD" + c;
+  // eslint-disable-next-line local/shout, no-undef
+  let d = "LOUD" + e;
+  // eslint-disable-next-line local/shout
+  let f = 1;
+</script>
+<p>{a}{b}{d}{f}{g}</p>
+`;
+
+// `line:column` and the range that each suggestion removes or replaces.
+function suggested(json: string) {
+  return JSON.parse(json).flatMap(({ messages }) =>
+    messages.flatMap(it => (it.suggestions ?? []).map(s => `${it.line}:${it.column} ${s.fix.range}`)),
+  );
+}
+
+// What ESLint 10 with svelte-eslint-parser 1.9 reports on each, and where it suggests changes.
+describe.concurrent("bun lint with svelte-eslint-parser", () => {
+  test(
+    "lints a component here, and says so",
+    async () => {
+      const text = "<script>\n  let a = 1;\n</script>\n<p>{a} {b}</p>\n";
+      const result = await lint(component(text, { "no-undef": "error" }), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe("a.svelte: 4:9 no-undef 'b' is not defined.");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "--print-config prints a parser among the options of another one as it is",
+    async () => {
+      const files = {
+        ...svelteParser,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          export default [{ languageOptions: { parserOptions: { parser: { ts: parser } } } }];`,
+        "a.js": "",
+      };
+      const result = await lint(files, ["--print-config", "a.js"]);
+      expect(JSON.parse(result.stdout).languageOptions.parserOptions.parser).toEqual({
+        ts: {
+          meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+          parseForESLint: { $unserializable: "function" },
+        },
+      });
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test.each([
+    ["", ""],
+    [
+      ", and a later object leaves it out",
+      '{ files: ["**/*.svelte"], languageOptions: { parserOptions: { parser: { ts: undefined } } } },',
+    ],
+    ...["{ meta: undefined }", "{ meta: { name: undefined } }", "{ meta: { version: undefined } }"].map(ts => [
+      `, and a later object merges ${ts} into it`,
+      `{ files: ["**/*.svelte"], languageOptions: { parserOptions: { parser: { ts: ${ts} } } } },`,
+    ]),
+  ])(
+    "a script is TypeScript where the parser that its `lang` names is that of TypeScript, imported as a namespace%s",
+    async (_, later) => {
+      const files = {
+        ...svelteParser,
+        ...typescriptParser,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import * as ts from "@typescript-eslint/parser";
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser, parserOptions: { parser: { ts } } }, rules: { "prefer-const": "error" } },
+            ${later}
+          ];`,
+        "a.svelte": '<script lang="ts">let x: number = 1;</script>{x}',
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(
+        `a.svelte: 1:23 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 18,36 "const x: number = 1;"]`,
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // typescript-estree 8.71 throws a `TSError`, which has where it is in getters. ESLint 10.11 reads the stack of a parser's error
+  // before them, as this `Linter` does. The positions are what ESLint on Node reports with the real packages. A component reaches
+  // the parser of ESLint where svelte-eslint-parser calls a function to know whether it is in runes mode.
+  test.each([
+    [
+      "the whole configuration file",
+      `{ files: ["**/*.svelte"], languageOptions: { parser: svelte, parserOptions: { parser: ts, svelteConfig: { compilerOptions: { runes: () => false } } } } }`,
+      "a.svelte",
+      '<script lang="ts">\n  const value: number = ;\n</script>\n',
+      "a.svelte: 2:24 null Parsing error: Expression expected. [fatal]",
+    ],
+    [
+      "a configuration made of what it says",
+      `{ files: ["**/*.vue"], languageOptions: { parser: forExtraFiles } }`,
+      "c.vue",
+      "const ok = 1;\nconst value: number = ;\n",
+      "c.vue: 2:22 null Parsing error: Expression expected. [fatal]",
+    ],
+  ])(
+    "an error of a TypeScript parser in the installed ESLint is reported where it is, with %s",
+    async (_, config, name, text, reported) => {
+      const files = {
+        ...svelteParser,
+        "node_modules/eslint/lib/config/flat-config-array.js": `
+          exports.FlatConfigArray = class extends Array {
+            constructor(configs) {
+              super();
+              this.push(...configs);
+            }
+            normalize() {}
+            getConfig() {
+              return Object.assign({}, ...this);
+            }
+          };`,
+        "node_modules/eslint/index.js": `
+          const debug = () => {};
+          exports.Linter = class {
+            verify(text, configs, { filename }) {
+              const { parser, parserOptions } = configs.getConfig(filename).languageOptions;
+              try {
+                parser.parseForESLint(text, parserOptions);
+                return [];
+              } catch (ex) {
+                debug("%s\\n%s", ex.message, ex.stack);
+                return [{ ruleId: null, fatal: true, severity: 2, message: "Parsing error: " + ex.message, line: ex.lineNumber, column: ex.column }];
+              }
+            }
+            getSuppressedMessages() {
+              return [];
+            }
+          };`,
+        "node_modules/svelte-eslint-parser/index.js": `
+          const parseForESLint = (text, options) => options.parser.parseForESLint(text, options);
+          module.exports = { meta: { name: "svelte-eslint-parser", version: "1.9.0" }, parseForESLint };`,
+        "node_modules/@typescript-eslint/parser/package.json": JSON.stringify({
+          name: "@typescript-eslint/parser",
+          version: "8.71.1",
+          main: "index.js",
+        }),
+        "node_modules/@typescript-eslint/parser/index.js": `
+          class TSError extends Error {
+            fileName;
+            location;
+            name = "TSError";
+            constructor(message, fileName, location) {
+              super(message);
+              this.fileName = fileName;
+              this.location = location;
+            }
+            get lineNumber() {
+              return this.location.start.line;
+            }
+            get column() {
+              return this.location.start.column;
+            }
+          }
+          // Where TypeScript expects an expression in these texts.
+          function parseForESLint(text) {
+            const offset = text.indexOf("= ;") + 2;
+            const lines = text.slice(0, offset).split("\\n");
+            const start = { column: lines.at(-1).length, line: lines.length, offset };
+            throw new TSError("Expression expected.", "", { start, end: start });
+          }
+          module.exports = { meta: { name: "typescript-eslint/parser", version: "8.71.1" }, parseForESLint };`,
+        // A parser that hands the text to typescript-eslint's, as typescript-eslint-parser-for-extra-files does.
+        "for-extra-files.cjs": `
+          const ts = require("@typescript-eslint/parser");
+          const parseForESLint = (text, options) => ts.parseForESLint(text, options);
+          module.exports = { meta: { name: "typescript-eslint-parser-for-extra-files" }, parseForESLint };`,
+        "eslint.config.mjs": `
+          import svelte from "svelte-eslint-parser";
+          import ts from "@typescript-eslint/parser";
+          import forExtraFiles from "./for-extra-files.cjs";
+          export default [${config}];`,
+        [name]: text,
+      };
+      const result = await lint(files, ["-f", "json", name]);
+      expect(summary(result.raw)).toBe(reported);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "fixes a script where it is written",
+    async () => {
+      const text = "<p>{a}</p>\n<script>\n  let a = 1;\n</script>\n";
+      const result = await lint(component(text, { "prefer-const": "error" }), ["--fix"], ["a.svelte"]);
+      expect(result.files["a.svelte"]).toBe("<p>{a}</p>\n<script>\n  const a = 1;\n</script>\n");
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "elements and blocks can be nested 2000 deep, whatever is in the innermost",
+    async () => {
+      const nested = (depth: number) => repeated("<div>", depth) + "{missing}" + repeated("</div>", depth);
+      const files = { ...component("", { "no-undef": "error" }), "a.svelte": nested(2000), "b.svelte": nested(2001) };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw).split("\n").filter(Boolean)).toEqual([
+        "a.svelte: 1:10002 no-undef 'missing' is not defined.",
+        "b.svelte: 1:1 null Parsing error: The code is nested too deeply. [fatal]",
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  const declared = "<script>let x=1, p=Promise.resolve(1), items=[1];</script>";
+  test.each([
+    ["an arrow function without a body", "{((x)=>)}", "1:7 Unexpected token\nhttps://svelte.dev/e/js_parse_error"],
+    ["an arrow function with an open body", "{((x)=>{)}", "1:8 Unexpected token\nhttps://svelte.dev/e/js_parse_error"],
+    [
+      "a shorthand property with a value in an object",
+      "<script>let C;</script><C let:x={{\n foo = (()=>1)()\n}}>{foo}</C>",
+      "2:5 Shorthand property assignments are valid only in destructuring patterns\nhttps://svelte.dev/e/js_parse_error",
+    ],
+    ["a shorthand property with a value in a pattern", "<script>let f = 1;</script>{(({a = 1}) => a)(f)}", ""],
+    [
+      "a type in JavaScript",
+      `${declared}{((a: number) => a)(x)}`,
+      "1:62 Unexpected token\nhttps://svelte.dev/e/js_parse_error",
+    ],
+    [
+      "`satisfies` in JavaScript",
+      `${declared}{x satisfies number}`,
+      "1:61 Expected token }\nhttps://svelte.dev/e/expected_token",
+    ],
+    [
+      "a script without an end",
+      "<script>let x=1",
+      "1:15 `<script>` was left open\nhttps://svelte.dev/e/element_unclosed",
+    ],
+    [
+      "a script in an element without an end",
+      "<div><script>let x=1",
+      "1:20 Expected token </script>\nhttps://svelte.dev/e/expected_token",
+    ],
+    [
+      "a style without an end",
+      "<p>a</p><style>p {}",
+      "1:19 Expected token </style\nhttps://svelte.dev/e/expected_token",
+    ],
+    [
+      "an element without an end",
+      "<p>a</p>\n<div class=a><p>a</p>",
+      "2:0 `<div>` was left open\nhttps://svelte.dev/e/element_unclosed",
+    ],
+    ["a block without an end", "{#each [1] as a}{a}", "1:0 Block was left open\nhttps://svelte.dev/e/block_unclosed"],
+    ["a tag without an end", "<p", "1:2 Unexpected end of input\nhttps://svelte.dev/e/unexpected_eof"],
+    [
+      "another context than the module",
+      '<script context="bad">let a=1;</script>',
+      '1:8 If the context attribute is supplied, its value must be "module"\nhttps://svelte.dev/e/script_invalid_context',
+    ],
+    [
+      "an attribute twice",
+      '<p a="x" a="y"></p>',
+      "1:9 Attributes need to be unique\nhttps://svelte.dev/e/attribute_duplicate",
+    ],
+    [
+      "a block that there is not",
+      "{#wat a}{/wat}",
+      "1:2 Expected 'if', 'each', 'await', 'key' or 'snippet'\nhttps://svelte.dev/e/expected_block_type",
+    ],
+    [
+      "a dynamic component without `this`",
+      "<svelte:component />",
+      "1:0 `<svelte:component>` must have a 'this' attribute\nhttps://svelte.dev/e/svelte_component_missing_this",
+    ],
+    [
+      "an option that there is not",
+      "<svelte:options unknown={true} />",
+      "1:16 `<svelte:options>` unknown attribute 'unknown'\nhttps://svelte.dev/e/svelte_options_unknown_attribute",
+    ],
+    [
+      "a snippet rendered without a call",
+      "{@render foo}",
+      "1:9 `{@render ...}` tags can only contain call expressions\nhttps://svelte.dev/e/render_tag_invalid_expression",
+    ],
+    [
+      "a block in a value, behind a comment that names a <textarea>",
+      '<!-- <textarea> --><p a="{#if x}"></p>',
+      "1:25 {#if ...} block cannot be in attribute value\nhttps://svelte.dev/e/block_invalid_placement",
+    ],
+    [
+      "a block in a <textarea>",
+      "<textarea>{#if x}{/if}</textarea>",
+      "1:10 {#if ...} block cannot be inside <textarea>\nhttps://svelte.dev/e/block_invalid_placement",
+    ],
+    [
+      "a tag in a <textarea>",
+      "<textarea>a {@html x}</textarea>",
+      "1:12 {@html ...} tag cannot be inside <textarea>\nhttps://svelte.dev/e/tag_invalid_placement",
+    ],
+    [
+      "`{:else}` twice",
+      "{#if x}{:else}{:else}{/if}",
+      "1:15 {:else} cannot appear more than once within a block\nhttps://svelte.dev/e/block_duplicate_clause",
+    ],
+    [
+      "two scripts at the top level",
+      "<script>let a</script><script>let b</script>",
+      "1:22 A component can have a single top-level `<script>` element and/or a single top-level `<script module>` element\nhttps://svelte.dev/e/script_duplicate",
+    ],
+    [
+      "two styles at the top level",
+      "<style></style><style></style>",
+      "1:15 A component can have a single top-level `<style>` element\nhttps://svelte.dev/e/style_duplicate",
+    ],
+  ])(
+    "what Svelte refuses is told in its words, where it is: %s",
+    async (_, text, expected) => {
+      const result = await lint(component(text, { "no-undef": "error" }), ["-f", "json"], []);
+      const [{ messages }] = JSON.parse(result.raw);
+      expect(
+        messages.map(it => `${it.line}:${it.column} ${it.message.replace("Parsing error: ", "")}`).join("\n"),
+      ).toBe(expected);
+      expect(result.exitCode).toBe(expected ? 1 : 0);
+    },
+    timeout,
+  );
+
+  test(
+    "a rule that only ESLint runs reports with those here, and the comments of the file apply to all of them",
+    async () => {
+      const rules = { "no-undef": ["error"], "local/shout": ["error"] };
+      const result = await lint(shouting(shouted, rules), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 4:1 local/shout Shouting. [fix 80,84 "soft"]
+        a.svelte: 4:20 no-undef 'c' is not defined.
+        a.svelte: 7:3 null Unused eslint-disable directive (no problems were reported from 'local/shout'). [fix 167,206 " "]
+        a.svelte: 10:17 no-undef 'g' is not defined.
+        a.svelte: 3:1 local/shout Shouting. [fix 62,66 "soft"] [suppressed: ]
+        a.svelte: 6:1 local/shout Shouting. [fix 154,158 "soft"] [suppressed: ]
+        a.svelte: 6:20 no-undef 'e' is not defined. [suppressed: ]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "fixes what the rules here and those that only ESLint runs report",
+    async () => {
+      const rules = { "no-undef": ["error"], "prefer-const": ["error"], "local/shout": ["error"] };
+      const result = await lint(shouting(shouted, rules), ["--fix"], ["a.svelte"]);
+      expect(result.files["a.svelte"]).toBe(
+        shouted
+          .replaceAll("let", "const")
+          .replace('"LOUD" + c', '"soft" + c')
+          .replace("  // eslint-disable-next-line local/shout\n  const f", "   \n  const f"),
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // `local/shout` is off. A comment of the file turns it on, and the fake `eslint` follows such comments, as ESLint does.
+  test.each([
+    ["a component", "a.svelte", "<script>\n  /* eslint X */\n  let a = 'LOUD';\n</script>\n<p>{a}{b}</p>\n", "5:8"],
+    ["a module of Svelte", "a.svelte.js", "/* eslint X */\nlet a = 'LOUD';\nexport const c = a + b;\n", "3:22"],
+  ])(
+    "a rule that only ESLint runs and that a comment turns on runs in %s, as do those here",
+    async (_, name, written, undefinedAt) => {
+      const text = written.replace("X", `"local/shout": "error", "no-undef": "error"`);
+      const files = {
+        ...shouting("", {}),
+        "node_modules/eslint/index.js": `
+          exports.Linter = class Linter {
+            verify(text, [config], { ruleFilter }) {
+              const { ast } = config.languageOptions.parser.parseForESLint(text);
+              const rules = { ...config.rules };
+              for (const [, given] of text.matchAll(/\\/\\* eslint (.*?) \\*\\//g)) Object.assign(rules, JSON.parse("{" + given + "}"));
+              const messages = [];
+              for (const [ruleId, setting] of Object.entries(rules)) {
+                const [severity] = [setting].flat();
+                if (severity === 0 || severity === "off" || !ruleFilter({ ruleId, severity })) continue;
+                const [prefix, rule] = ruleId.split("/");
+                const report = ({ line, message }) => messages.push({ ruleId, severity: 2, message, line, column: 1 });
+                config.plugins[prefix].rules[rule].create({ report }).Line(ast);
+              }
+              return messages;
+            }
+            getSuppressedMessages() {
+              return [];
+            }
+          };`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const shout = {
+            create: ({ report }) => ({
+              Line: ({ lines }) => lines.forEach((line, i) => line.includes("LOUD") && report({ line: i + 1, message: "Shouting." })),
+            }),
+          };
+          export default [{
+            files: ["**/*.svelte", "**/*.svelte.js"],
+            languageOptions: { parser },
+            plugins: { local: { rules: { shout } } },
+            rules: { "local/shout": "off", "no-undef": "off" },
+          }];`,
+        [name]: text,
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw).split("\n")).toEqual([
+        `${name}: ${name === "a.svelte" ? 3 : 2}:1 local/shout Shouting.`,
+        `${name}: ${undefinedAt} no-undef 'b' is not defined.`,
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // `local/options` is off with options, and reports them. A comment that only gives a severity turns it on with them, as
+  // ESLint does. The fake `eslint` merges such comments as ESLint does.
+  test.each([
+    ["a configuration made of what it says", ""],
+    ["the whole configuration file", "settings: { made: () => 1 },"],
+  ])(
+    "a rule that only ESLint runs and that a comment turns on keeps the options it is off with, with %s",
+    async (_, more) => {
+      const files = {
+        ...shouting("", {}),
+        "node_modules/eslint/index.js": `
+          const severities = { off: 0, warn: 1, error: 2 };
+          exports.Linter = class Linter {
+            verify(text, [config], { ruleFilter }) {
+              const { ast } = config.languageOptions.parser.parseForESLint(text);
+              const rules = {};
+              for (const [ruleId, setting] of Object.entries(config.rules)) rules[ruleId] = [setting].flat();
+              for (const [, given] of text.matchAll(/\\/\\* eslint (.*?) \\*\\//g)) {
+                for (const [ruleId, setting] of Object.entries(JSON.parse("{" + given + "}"))) {
+                  const said = [setting].flat();
+                  rules[ruleId] = said.length === 1 ? [said[0], ...(rules[ruleId] ?? []).slice(1)] : said;
+                }
+              }
+              const messages = [];
+              for (const [ruleId, [level, ...options]] of Object.entries(rules)) {
+                const severity = severities[level] ?? level;
+                if (severity === 0 || !ruleFilter({ ruleId, severity })) continue;
+                const [prefix, rule] = ruleId.split("/");
+                const report = ({ line, message }) => messages.push({ ruleId, severity, message, line, column: 1 });
+                config.plugins[prefix].rules[rule].create({ options, report }).Line(ast);
+              }
+              return messages;
+            }
+            getSuppressedMessages() {
+              return [];
+            }
+          };`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const options = {
+            meta: { schema: [{ type: "object" }] },
+            create: ({ options, report }) => ({ Line: () => report({ line: 1, message: JSON.stringify(options) }) }),
+          };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            ${more}
+            plugins: { local: { rules: { options } } },
+            rules: { "local/options": ["off", { allowReferrer: true }] },
+          }];`,
+        "a.svelte": `<script>/* eslint "local/options": "error" */</script><a href="x" target="_blank">x</a>`,
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(`a.svelte: 1:1 local/options [{"allowReferrer":true}]`);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "the runes are globals of a module of Svelte that svelte-eslint-parser reads",
+    async () => {
+      const files = {
+        ...svelteParser,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          export default [{ files: ["**/*.svelte.ts"], languageOptions: { parser }, rules: { "no-undef": "error" } }];`,
+        "a.svelte.ts":
+          "export const count = $state(0);\nexport const double = $derived(count * 2);\n$effect(() => $nope);\n",
+      };
+      const result = await lint(files, ["-f", "json"]);
+      expect(summary(result.raw)).toBe("a.svelte.ts: 3:15 no-undef '$nope' is not defined.");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "lints a component from the standard input",
+    async () => {
+      const files = component("", { "no-undef": "error" });
+      const args = ["-f", "json", "--stdin", "--stdin-filename", "x.svelte"];
+      const result = await lint(files, args, [], {}, "<script>\n  let a = 1;\n</script>\n<p>{a} {b}</p>\n");
+      expect(summary(result.raw)).toBe("x.svelte: 4:9 no-undef 'b' is not defined.");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "a rule that only ESLint runs is given what svelte-eslint-parser has of a module of Svelte",
+    async () => {
+      const files = {
+        ...svelteParser,
+        "node_modules/svelte-eslint-parser/index.js": `
+          module.exports = {
+            meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+            parseForESLint: text => ({ ast: { lines: text.split("\\n") }, services: { svelteParseContext: { runes: true } } }),
+          };`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const tell = {
+            create: ({ report, sourceCode }) => ({
+              Line({ lines }) {
+                for (const [i, line] of lines.entries()) {
+                  if (line.includes('"tell"')) report({ line: i + 1, message: JSON.stringify(sourceCode.parserServices.svelteParseContext) });
+                }
+              },
+            }),
+          };
+          export default [{
+            files: ["**/*.svelte.js"],
+            languageOptions: { parser },
+            plugins: { local: { rules: { tell } } },
+            rules: { "local/tell": "error", "no-undef": "error" },
+          }];`,
+        "a.svelte.js":
+          '// eslint-disable-next-line local/tell\nlet a = "tell";\nlet b = "tell" + $nope;\nexport const c = $state(a + b);\n',
+      };
+      const result = await lint(files, ["-f", "json"]);
+      expect(summary(result.raw).split("\n").filter(Boolean)).toEqual([
+        'a.svelte.js: 3:1 local/tell {"runes":true}',
+        "a.svelte.js: 3:18 no-undef '$nope' is not defined.",
+        'a.svelte.js: 2:1 local/tell {"runes":true} [suppressed: ]',
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "a rule of eslint-plugin-svelte that reads types runs where there are types",
+    async () => {
+      const rule = "@typescript-eslint/no-unnecessary-condition";
+      const says = `({ report, sourceCode }) => ({ Line: () => report({ line: 1, message: sourceCode.parserServices.program ? "with a program" : "without a program" }) })`;
+      const files = {
+        ...shouting("<script>let a = 1;</script>{a}", {}),
+        ...sveltePackage(`{ "${rule}": { create: ${says} } }`),
+        // It makes a program where it is asked to, as typescript-eslint's parser does.
+        "node_modules/svelte-eslint-parser/index.js": `
+          module.exports = {
+            meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+            parseForESLint: (text, options) => ({ ast: { lines: text.split("\\n") }, services: options.projectService ? { program: {} } : {} }),
+          };`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { projectService: true } },
+            plugins: { svelte },
+            rules: { "svelte/${rule}": "error" },
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json"]);
+      expect(summary(result.raw)).toBe(`a.svelte: 1:1 svelte/${rule} with a program`);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // The package eslint-plugin-svelte under another prefix, and a parser that makes a program where it is asked to, as
+  // typescript-eslint's does. Each rule says whether it was given one.
+  test.each([
+    ["one that reads types, under another prefix, is given them", "sv/require-event-prefix", "with a program", 1],
+    ["one that reads none is not", "sv/no-inline-styles", "without a program", 0],
+  ])(
+    "of the rules of eslint-plugin-svelte, %s",
+    async (_, rule, reported, typed) => {
+      const says = `({ report, sourceCode }) => ({ Line: () => report({ line: 1, message: sourceCode.parserServices.program ? "with a program" : "without a program" }) })`;
+      const files = {
+        ...svelteParser,
+        "node_modules/eslint/lib/config/flat-config-array.js": `
+          exports.FlatConfigArray = class extends Array {
+            constructor(configs) {
+              super();
+              this.push(...configs);
+            }
+            normalize() {}
+            getConfig() {
+              return Object.assign({}, ...this);
+            }
+          };`,
+        "node_modules/eslint/index.js": `
+          exports.Linter = class {
+            verify(text, configs, { filename, ruleFilter }) {
+              const config = configs.getConfig(filename);
+              const { parser, parserOptions } = config.languageOptions;
+              const { ast, services } = parser.parseForESLint(text, parserOptions);
+              const messages = [];
+              for (const [ruleId, setting] of Object.entries(config.rules)) {
+                const [severity] = [setting].flat();
+                if (!ruleFilter({ ruleId, severity })) continue;
+                const [prefix, name] = ruleId.split("/");
+                const report = ({ line, message }) => messages.push({ ruleId, severity: 2, message, line, column: 1 });
+                config.plugins[prefix].rules[name].create({ sourceCode: { parserServices: services }, report }).Line(ast);
+              }
+              return messages;
+            }
+            getSuppressedMessages() {
+              return [];
+            }
+          };`,
+        "node_modules/svelte-eslint-parser/index.js": `
+          module.exports = {
+            meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+            parseForESLint: (text, options) => ({ ast: {}, services: options.projectService ? { program: {} } : {} }),
+          };`,
+        "node_modules/eslint-plugin-svelte/package.json": JSON.stringify({
+          name: "eslint-plugin-svelte",
+          version: "3.23.1",
+          main: "index.js",
+        }),
+        "node_modules/eslint-plugin-svelte/index.js": `
+          module.exports = {
+            meta: { name: "eslint-plugin-svelte", version: "3.23.1" },
+            rules: { "require-event-prefix": { create: ${says} }, "no-inline-styles": { create: ${says} } },
+          };`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { projectService: true } },
+            plugins: { sv: svelte },
+            rules: { "${rule}": "error" },
+          }];`,
+        "a.svelte": "<script>let a = 1;</script>{a}",
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(`a.svelte: 1:1 ${rule} ${reported}`);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // Where `local/require-event-prefix` marks the engines that lint `name`, and which they were for each of `names`.
+  const markOf = (name: string) => `marks/${name.replace("/", "-")}`;
+  const realmsOf = (result: { files: Record<string, string> }, names: string[]) =>
+    names.map(name => result.files[markOf(name)].split("\n").filter(Boolean));
+
+  // `local/require-event-prefix`, a rule of eslint-plugin-svelte that reads types and is not here: ESLint runs it with types on
+  // `typed/*.svelte`, without on `untyped/*.svelte`, and not on `native/*.svelte`. Each time, it marks the engine in `marks/`.
+  // It reports the first `XX` and fixes it to `X`, so that each pass of `--fix` has another. In `meet-a.svelte` it waits until
+  // `meet-b.svelte` has come, and the other way round, for no longer than its option says, in milliseconds. `more`: more
+  // configuration objects.
+  function typedComponents(names: string[], wait: number, more = "") {
+    const files: Record<string, string> = {
+      ...shouting("", {}),
+      ...sveltePackage(`{
+        "require-event-prefix": {
+          create: ({ report, filename, options: [wait] }) => ({
+            Line({ lines }) {
+              const [directory, name] = filename.split(/[\\\\/]/).slice(-2);
+              appendFileSync("marks/" + directory + "-" + name, realm + "\\n");
+              if (name.startsWith("meet-")) {
+                const other = "marks/" + directory + "-" + (name === "meet-a.svelte" ? "meet-b.svelte" : "meet-a.svelte");
+                const [until, pause] = [Date.now() + wait, new Int32Array(new SharedArrayBuffer(4))];
+                while (!existsSync(other) && Date.now() < until) Atomics.wait(pause, 0, 0, 5);
+                report({ line: 1, message: existsSync(other) ? "Met." : "Alone." });
+              }
+              let start = 0;
+              for (const [i, line] of lines.entries()) {
+                const at = line.indexOf("XX");
+                if (at !== -1) return report({ line: i + 1, message: "Shrink.", fix: { range: [start + at, start + at + 2], text: "X" } });
+                start += line.length + 1;
+              }
+            },
+          }),
+        },
+      }`),
+      "marks/.keep": "",
+      "eslint.config.mjs": `
+        import parser from "svelte-eslint-parser";
+        import local from "eslint-plugin-svelte";
+        import { readdirSync, writeFileSync } from "node:fs";
+        const realm = Math.random();
+        export default [
+          { files: ["**/*.svelte"], languageOptions: { parser }, plugins: { local }, rules: { "no-undef": "error" } },
+          { files: ["untyped/*.svelte", "typed/*.svelte"], rules: { "local/require-event-prefix": ["error", ${wait}] } },
+          { files: ["typed/*.svelte"], languageOptions: { parser, parserOptions: { projectService: true } } },
+          ${more}
+        ];`,
+    };
+    files["node_modules/eslint-plugin-svelte/index.js"] =
+      'const { appendFileSync, existsSync } = require("node:fs");\nconst realm = Math.random();\n' +
+      files["node_modules/eslint-plugin-svelte/index.js"];
+    delete files["a.svelte"];
+    for (const name of names) files[name] = '<script>\n  let a = "XXXX";\n</script>\n<p>{a}{b}</p>\n';
+    return files;
+  }
+
+  // Each result with its path from the directory of the run.
+  const outputOf = (raw: string) =>
+    JSON.parse(raw).map((it: any) => ({
+      ...it,
+      filePath: it.filePath.replaceAll("\\", "/").split("/").slice(-2).join("/"),
+    }));
+
+  // How long the components that meet wait for each other: long enough for a slow machine, short enough that a lane that is
+  // missing shows as "Alone." before the test times out.
+  const rendezvous = timeout / 4;
+
+  test.concurrent(
+    "typed components are linted on several engines at once",
+    async () => {
+      const names = ["typed/meet-a.svelte", "typed/meet-b.svelte"];
+      for (let i = 0; i < 30; i++) names.push(`typed/${i}.svelte`);
+      const reads = names.map(markOf);
+      const files = (wait: number) => {
+        const files = typedComponents(names, wait);
+        // The two that meet are the largest, so that the first two lanes take them first: `meet-a.svelte` first.
+        files["typed/meet-a.svelte"] += "<!-- the largest of all -->\n";
+        files["typed/meet-b.svelte"] += "<!-- the second -->\n";
+        return files;
+      };
+      const met = (raw: string) =>
+        summary(raw)
+          .split("\n")
+          .filter(it => / (Met|Alone)\.$/.test(it));
+      const result = await lint(files(rendezvous), ["-f", "json", "--threads", "4", "typed"], reads, lanes(4));
+      expect(met(result.raw)).toEqual([
+        "meet-a.svelte: 1:1 local/require-event-prefix Met.",
+        "meet-b.svelte: 1:1 local/require-event-prefix Met.",
+      ]);
+      expect(new Set(realmsOf(result, names).flat()).size).toBe(2);
+      expect(result.exitCode).toBe(1);
+      // With one lane, the first waits in vain, and lints them all.
+      const alone = await lint(files(200), ["-f", "json", "--threads", "4", "typed"], reads, lanes(0));
+      expect(met(alone.raw)).toEqual([
+        "meet-a.svelte: 1:1 local/require-event-prefix Alone.",
+        "meet-b.svelte: 1:1 local/require-event-prefix Met.",
+      ]);
+      expect(new Set(realmsOf(alone, names).flat()).size).toBe(1);
+      expect(alone.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.concurrent(
+    "the output is the same on any number of lanes, and each file is linted once",
+    async () => {
+      const names = ["native/0.svelte", "native/1.svelte", "native/2.svelte"];
+      for (let i = 0; i < 6; i++) names.push(`untyped/${i}.svelte`);
+      const typed: string[] = [];
+      for (let i = 0; i < 64; i++) typed.push(`typed/${i}.svelte`);
+      const files = typedComponents([...names, ...typed], 0);
+      // A typed one that the first engine lints with the heavy files.
+      files["typed/large.svelte"] = files["typed/0.svelte"] + "<!--" + Buffer.alloc(300_000, "x").toString() + "-->\n";
+      const reads = typed.map(markOf);
+      const run = async (threads: number, count: number) => {
+        const result = await lint(
+          files,
+          ["-f", "json", "--threads", String(threads), "native", "untyped", "typed"],
+          reads,
+          lanes(count),
+        );
+        expect(result.exitCode).toBe(1);
+        return { output: outputOf(result.raw), realms: realmsOf(result, typed) };
+      };
+      const runs = await Promise.all([run(4, 1), run(4, 2), run(4, 4), run(1, 4)]);
+      expect(runs[0].output.map((it: any) => it.filePath)).toEqual([...names, ...typed, "typed/large.svelte"].sort());
+      const first = runs[0].output.filter((it: any) => it.filePath === "typed/0.svelte");
+      expect(summary(JSON.stringify(first)).split("\n")).toEqual([
+        '0.svelte: 2:1 local/require-event-prefix Shrink. [fix 20,22 "X"]',
+        "0.svelte: 4:8 no-undef 'b' is not defined.",
+      ]);
+      for (const { output } of runs.slice(1)) expect(output).toEqual(runs[0].output);
+      // Each typed file is linted once, by no more engines than there are lanes.
+      for (const [i, { realms }] of runs.entries()) {
+        expect(realms.map(it => it.length)).toEqual(typed.map(() => 1));
+        expect(new Set(realms.flat()).size).toBeLessThanOrEqual([1, 2, 4, 1][i]);
+      }
+      expect(new Set(runs[0].realms.flat()).size).toBe(1);
+    },
+    timeout,
+  );
+
+  test.concurrent(
+    "--fix gives the same files on any number of lanes, and each file keeps its engine through all passes",
+    async () => {
+      const names: string[] = [];
+      for (let i = 0; i < 49; i++) names.push(`typed/${i}.svelte`);
+      const reads = [...names, ...names.map(markOf)];
+      const run = (count: number) =>
+        lint(typedComponents(names, 0), ["--fix", "-f", "json", "--threads", "4", "typed"], reads, lanes(count));
+      const counts = [1, 2, 4];
+      const runs = await Promise.all(counts.map(run));
+      for (const [i, result] of runs.entries()) {
+        const realms = realmsOf(result, names);
+        for (const [j, name] of names.entries()) {
+          expect(result.files[name]).toBe('<script>\n  let a = "X";\n</script>\n<p>{a}{b}</p>\n');
+          // Three passes that fix, and one that finds nothing more.
+          expect([realms[j].length, new Set(realms[j]).size]).toEqual([4, 1]);
+        }
+        expect(new Set(realms.flat()).size).toBeLessThanOrEqual(counts[i]);
+        expect(result.exitCode).toBe(1);
+      }
+      expect(outputOf(runs[1].raw)).toEqual(outputOf(runs[0].raw));
+      expect(outputOf(runs[2].raw)).toEqual(outputOf(runs[0].raw));
+    },
+    timeout,
+  );
+
+  test.concurrent(
+    "components whose comments turn on a rule that may read types are linted on the lanes only",
+    async () => {
+      // `audit/audit`, of a plugin that may read types, is off, and a comment of each `inline/*.svelte` turns it on.
+      const audit = `{
+        files: ["inline/*.svelte"],
+        languageOptions: { parser, parserOptions: { projectService: true } },
+        plugins: { audit: { rules: { audit: { create: () => ({}) } } } },
+        rules: { "audit/audit": "off" },
+      },`;
+      const files = typedComponents(["typed/0.svelte", "typed/1.svelte"], 0, audit);
+      // Each time the parser is asked for a program, it marks the engine.
+      files["node_modules/svelte-eslint-parser/index.js"] = `
+        const { appendFileSync } = require("node:fs");
+        const realm = Math.random();
+        module.exports = {
+          meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+          parseForESLint(text, options) {
+            if (options?.projectService) appendFileSync("marks/programs", realm + "\\n");
+            return { ast: { lines: text.split("\\n") }, services: {} };
+          },
+        };`;
+      // Large enough that they would pay for more engines than one.
+      const text = `<script>\n  /* eslint audit/audit: error */\n  let a = 1;\n</script>\n<p>{a}</p>\n<!--${Buffer.alloc(200_000, "x")}-->\n`;
+      for (let i = 0; i < 30; i++) files[`inline/${i}.svelte`] = text;
+      const args = ["-f", "json", "--threads", "4", "typed", "inline"];
+      // 32 typed components: two lanes.
+      const result = await lint(files, args, ["marks/programs"], lanes(4));
+      const programs = result.files["marks/programs"].split("\n").filter(Boolean);
+      expect(programs.length).toBe(32);
+      expect(new Set(programs).size).toBeLessThanOrEqual(2);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.concurrent(
+    "typed components are linted on several engines when an earlier phase has started as many as there may be",
+    async () => {
+      // `ts/*.ts` are linted with types first. The first of them on each engine waits until three engines have one, so that
+      // all that `--threads 3` allows are started then.
+      const earlier = `{
+        files: ["ts/*.ts"],
+        plugins: {
+          early: { rules: { engines: { create: () => ({ Program() {
+            if (globalThis.hasWaited) return;
+            globalThis.hasWaited = true;
+            writeFileSync("engines/" + realm, "");
+            const [until, pause] = [Date.now() + ${rendezvous}, new Int32Array(new SharedArrayBuffer(4))];
+            while (readdirSync("engines").length < 4 && Date.now() < until) Atomics.wait(pause, 0, 0, 5);
+          } }) } } },
+          "@typescript-eslint": { meta: { name: "@typescript-eslint/eslint-plugin" } },
+        },
+        languageOptions: { parser: { meta: { name: "typescript-eslint/parser" } }, parserOptions: { projectService: true } },
+        rules: { "early/engines": "error", "@typescript-eslint/no-floating-promises": "error" },
+      },`;
+      const names = ["typed/meet-a.svelte", "typed/meet-b.svelte"];
+      for (let i = 0; i < 30; i++) names.push(`typed/${i}.svelte`);
+      const files = typedComponents(names, rendezvous, earlier);
+      files["typed/meet-a.svelte"] += "<!-- the largest of all -->\n";
+      files["typed/meet-b.svelte"] += "<!-- the second -->\n";
+      files["engines/.keep"] = "";
+      files["tsconfig.json"] = JSON.stringify({ compilerOptions: { noLib: true, types: [] } });
+      // 24 files of 250 KB, which three engines are for.
+      for (let i = 0; i < 24; i++) files[`ts/${i}.ts`] = `foo;\n/*${Buffer.alloc(250_000, "x")}*/\n`;
+      const args = ["-f", "json", "--timing", "--threads", "3", "typed", "ts"];
+      const result = await lint(files, args, [], lanes(4));
+      const met = summary(result.raw)
+        .split("\n")
+        .filter(it => / (Met|Alone)\.$/.test(it));
+      expect(met).toEqual([
+        "meet-a.svelte: 1:1 local/require-event-prefix Met.",
+        "meet-b.svelte: 1:1 local/require-event-prefix Met.",
+      ]);
+      expect(result.stderr).toContain("JavaScript: 3 engines");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each([
+    [
+      "a name in the markup reads the variable, and a block declares what it names",
+      "<script>\n  let used = 1;\n  let unused = 2;\n</script>\n{#each [used] as item}\n  <p>x</p>\n{/each}\n",
+      { "no-unused-vars": "error" },
+      [
+        "a.svelte: 3:7 no-unused-vars 'unused' is assigned a value but never used. [1 suggestion]",
+        "a.svelte: 5:18 no-unused-vars 'item' is defined but never used. [1 suggestion]",
+      ],
+      ["3:7 27,42", "5:18 70,74"],
+    ],
+    [
+      "a store's `$x` reads `x` where it is written, also in a function",
+      '<script>\n  import { writable } from "svelte/store";\n  let a = writable(1);\n  a = writable(2);\n  const b = writable(3);\n  let c = writable(4);\n  c = writable(5);\n  function f() { return $c; }\n</script>\n<p>{$a}{$b}</p>{f()}\n',
+      { "no-useless-assignment": "error" },
+      ["a.svelte: 3:7 no-useless-assignment The value assigned to 'a' is not used in subsequent statements."],
+      [],
+    ],
+    [
+      "a store's `$x` in the markup before the script reads `x` before it is written",
+      '<p>{$d}</p>\n<script>\n  import { writable } from "svelte/store";\n  const d = writable(1);\n</script>\n',
+      { "no-useless-assignment": "error" },
+      ["a.svelte: 4:9 no-useless-assignment The value assigned to 'd' is not used in subsequent statements."],
+      [],
+    ],
+    [
+      // svelte-eslint-parser makes every `$x` a reference of `x` that only reads, also where it assigns, and has no `$x`.
+      "a store's `$x` that is assigned or updated reads `x`, and is no variable",
+      '<script>\n  import { writable } from "svelte/store";\n  let a = writable(0);\n  $a = 1;\n  a = writable(2);\n  let b = writable(0);\n  $b += 1;\n  b = writable(2);\n  let c = writable(0);\n  $c++;\n  c = writable(2);\n  let d = writable(0);\n  ++$d;\n  d = writable(2);\n  let e = writable(0);\n  e = writable(1);\n  $e = 2;\n  console.log(a, b, c, d, e);\n</script>\n',
+      { "no-useless-assignment": "error" },
+      ["a.svelte: 15:7 no-useless-assignment The value assigned to 'e' is not used in subsequent statements."],
+      [],
+    ],
+    [
+      // A block of the markup is no function: what is in it is in the code path of the component.
+      "an assignment in an `{#each}` is in the code path of the component",
+      "<script>\n  let { items } = $props();\n  let n = 0;\n</script>\n\n{#each items as x (x)}\n  <p data-n={n++}>{x}</p>\n{/each}\n",
+      { "no-useless-assignment": "error" },
+      ["a.svelte: 7:14 no-useless-assignment The value assigned to 'n' is not used in subsequent statements."],
+      [],
+    ],
+    [
+      // The loops of `$:` statements are in the code path of the component like any other.
+      "a loop in a `$:` statement can repeat",
+      "<script>\n  export let rows = []\n  $: {\n    for (let i = 0; i < rows.length; i++) {\n      rows[i] = String(rows[i])\n    }\n  }\n  $: for (const row of rows) {\n    console.log(row)\n  }\n</script>\n",
+      { "no-unreachable-loop": "error" },
+      [],
+      [],
+    ],
+    [
+      "the markup is tokens: the `>` of `<script>` keeps a declaration from being removed",
+      "<script>\n  let unused = 1;\n</script>\n{#each [1] as item}{/each}\n",
+      { "no-unused-vars": "error" },
+      [
+        "a.svelte: 2:7 no-unused-vars 'unused' is assigned a value but never used.",
+        "a.svelte: 4:15 no-unused-vars 'item' is defined but never used. [1 suggestion]",
+      ],
+      ["4:15 51,55"],
+    ],
+    [
+      "`bind:` writes the name that it binds, but assigns nothing",
+      '<script>\n  import imported from "./a.js";\n  let x;\n</script>\n<input bind:value={imported} />\n<input bind:value={x} />\n',
+      { "no-import-assign": "error", "logical-assignment-operators": ["error", "never"] },
+      ["a.svelte: 5:20 no-import-assign 'imported' is read-only."],
+      [],
+    ],
+    [
+      "the markup reads no variable of the script that it does not name",
+      "<script>\n  let $$h = 1;\n</script>\n<p>{a}</p>\n",
+      { "no-unused-vars": "error" },
+      ["a.svelte: 2:7 no-unused-vars '$$h' is assigned a value but never used."],
+      [],
+    ],
+    [
+      "columns count UTF-16 code units after a byte order mark, and lines end with CRLF",
+      '﻿<script>\r\n  let ä = 1;\r\n</script>\r\n<p title="é">{ä} {x} é {ü}</p>\r\n',
+      { "no-undef": "error" },
+      ["a.svelte: 4:19 no-undef 'x' is not defined.", "a.svelte: 4:25 no-undef 'ü' is not defined."],
+      [],
+    ],
+    [
+      "a comment in a script disables a rule for the next line",
+      "<script>\n  // eslint-disable-next-line no-undef\n  foo;\n  bar;\n</script>\n",
+      { "no-undef": "error" },
+      ["a.svelte: 4:3 no-undef 'bar' is not defined.", "a.svelte: 3:3 no-undef 'foo' is not defined. [suppressed: ]"],
+      [],
+    ],
+    [
+      "what is reported about the code around the markup is not what a comment disables",
+      "<script>\n  let a = 1;\n  /* eslint-disable no-undef */\n</script>\n<p>{a}</p>\n",
+      { "no-undef": "error" },
+      [
+        `a.svelte: 3:3 null Unused eslint-disable directive (no problems were reported from 'no-undef'). [fix 24,53 " "]`,
+      ],
+      [],
+    ],
+    [
+      "a handler in the markup is no callback",
+      "<button on:click={function () { go(); }}>x</button>\n<script>\n  [1].map(function (x) { return x; });\n</script>\n",
+      { "prefer-arrow-callback": "error" },
+      ['a.svelte: 3:11 prefer-arrow-callback Unexpected function expression. [fix 71,83 "(x) =>"]'],
+      [],
+    ],
+    [
+      "a block is no callback either",
+      "<script>\n  let xs = [1];\n  a(() => b(() => c()));\n</script>\n{#each xs as x}\n  <p on:click={() => xs.map(() => x)}>{x}</p>\n{/each}\n",
+      { "max-nested-callbacks": ["error", 1] },
+      ["a.svelte: 3:16 max-nested-callbacks Too many nested callbacks (2). Maximum allowed is 1."],
+      [],
+    ],
+    [
+      'the markup before a script does not keep its "use strict" from being a directive',
+      '<div class={a}></div>\n<script>\n  "use strict";\n  let a = 1;\n</script>\n',
+      { "no-unused-expressions": "error" },
+      [],
+      [],
+    ],
+    [
+      "a message names a place in the component",
+      "<p>{y}</p><script>let x = 1; let y = 2;</script>{#each [1] as x}{x}{/each}\n",
+      { "no-shadow": "error" },
+      ["a.svelte: 1:63 no-shadow 'x' is already declared in the upper scope on line 1 column 23."],
+      [],
+    ],
+    [
+      "markup and HTML comments are no comments",
+      "<script>\n  let a = 1;\n</script>\n<p>{a} b</p>\n<!-- c d -->\n",
+      { "no-irregular-whitespace": ["error", { skipComments: true }] },
+      [
+        "a.svelte: 4:7 no-irregular-whitespace Irregular whitespace not allowed.",
+        "a.svelte: 5:7 no-irregular-whitespace Irregular whitespace not allowed.",
+      ],
+      [],
+    ],
+    [
+      "a prop is the name that it spells, escaped or not",
+      "<script>export let \\u0078=1;</script>{x}",
+      { "prefer-const": "error", "no-unused-vars": "error" },
+      [],
+      [],
+    ],
+    [
+      "a bindable prop is the name that it spells, escaped or not",
+      "<script>let { x: \\u0079 = $bindable() } = $props();</script>",
+      { "prefer-const": "error", "no-unused-vars": "error" },
+      [],
+      [],
+    ],
+    [
+      "the last statement of a script ends before the markup",
+      "<script>let x = 1</script>{x}",
+      { "prefer-const": "error" },
+      [`a.svelte: 1:13 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 8,17 "const x = 1"]`],
+      [],
+    ],
+    [
+      "the last statement of a script ends before the markup after a line comment too",
+      "<script>let x = 1 // end</script>\n<p>{x}</p>\n",
+      { "prefer-const": "error" },
+      [`a.svelte: 1:13 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 8,24 "const x = 1 // end"]`],
+      [],
+    ],
+    [
+      "the last statement of a script that markup follows ends before the markup",
+      '<script context="module">let a=1</script><p>{a}</p><script>\nlet b=2;\n</script>{b}',
+      { "prefer-const": "error" },
+      [
+        `a.svelte: 1:30 prefer-const 'a' is never reassigned. Use 'const' instead. [fix 25,32 "const a=1"]`,
+        `a.svelte: 2:5 prefer-const 'b' is never reassigned. Use 'const' instead. [fix 60,68 "const b=2;"]`,
+      ],
+      [],
+    ],
+    [
+      "the last statement of a script that markup follows ends before a line comment that ends the script",
+      '<script context="module">let a=1 // x</script><p>{a}</p><script>\nlet b=2;\n</script>{b}',
+      { "prefer-const": "error" },
+      [
+        `a.svelte: 1:30 prefer-const 'a' is never reassigned. Use 'const' instead. [fix 25,32 "const a=1"]`,
+        `a.svelte: 2:5 prefer-const 'b' is never reassigned. Use 'const' instead. [fix 65,73 "const b=2;"]`,
+      ],
+      [],
+    ],
+    [
+      "the end of the last statement of a script is not in a line comment that ends its code",
+      "<script>// eslint-disable-next-line no-constant-condition\n</script>{#if true}{/if}",
+      { "no-constant-condition": "error" },
+      [
+        `a.svelte: 1:9 null Unused eslint-disable directive (no problems were reported from 'no-constant-condition'). [fix 8,57 " "]`,
+      ],
+      [],
+    ],
+    [
+      "a component, an action and a style directive that are not named in ASCII read their variables",
+      "<script>let Ä; let ä; let ö;</script>\n<Ä /><p use:ä style:ö></p>\n",
+      { "no-unused-vars": "error" },
+      [],
+      [],
+    ],
+    [
+      "a snippet that a component is given and nothing renders declares no variable",
+      "<script>let x = 1; let C;</script>\n<C>{#snippet x()}hello{/snippet}</C>\n<p>{x}</p>\n",
+      { "no-shadow": "error" },
+      [],
+      [],
+    ],
+    [
+      "a line comment that ends a script reads as it is written",
+      "<script>let x = 1; // foo*/bar</script>\n<p>{x}</p>\n",
+      { "no-warning-comments": ["error", { terms: ["foo*/bar"] }] },
+      ["a.svelte: 1:20 no-warning-comments Unexpected 'foo*/bar' comment: 'foo*/bar'."],
+      [],
+    ],
+    [
+      "a directive in a line comment that ends a script names its rules where they are written",
+      "<script>let x = 1; // eslint-disable-line prefer-const -- foo*/bar</script>\n<p>{x}</p>\n",
+      { "prefer-const": "error" },
+      [
+        `a.svelte: 1:13 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 8,18 "const x = 1;"] [suppressed: foo*/bar]`,
+      ],
+      [],
+    ],
+    [
+      "a fix writes a line comment that ends a script as it is written",
+      "<script>let x=1 // TODO */</script>{x}{missing}",
+      { "prefer-const": "error" },
+      [`a.svelte: 1:13 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 8,26 "const x=1 // TODO */"]`],
+      [],
+    ],
+  ])(
+    "%s",
+    async (_, text, rules, reported, suggestions) => {
+      const result = await lint(component(text, rules), ["-f", "json"], []);
+      expect(summary(result.raw).split("\n").filter(Boolean)).toEqual(reported);
+      expect(suggested(result.raw)).toEqual(suggestions);
+      const errors = reported.filter(it => !it.includes(" null ") && !it.includes("[suppressed"));
+      expect(result.exitCode).toBe(errors.length ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // svelte-eslint-parser parses the scripts as one program, with white space for the markup between them and for a script in
+  // the markup, before the code of the markup. Each script has the statements that start and end in it. The `lang` of the
+  // last one decides how they are parsed.
+  const unterminated = "null Parsing error: The script is unterminated [fatal]";
+  const isNeverReassigned = "prefer-const 'x' is never reassigned. Use 'const' instead.";
+  test.each([
+    [
+      "a script goes on into the next where markup without code is between them",
+      '<script context="module">let a=1</script><p></p><script>let b=2;</script>{a+b}',
+      "a.svelte: 1:57 null Parsing error: Unexpected token let [fatal]",
+    ],
+    [
+      "a script goes on into the next where markup with code is between them",
+      '<script context="module">let a=1</script><p>{a}</p><script>let b=2;</script>{b}',
+      "a.svelte: 1:60 null Parsing error: Unexpected token let [fatal]",
+    ],
+    [
+      "a statement that goes on into the next script is in none",
+      '<script context="module">let a=foo</script><p>{a}</p><script>\n(bar);\n</script>{a}',
+      `a.svelte: 2:6 ${unterminated}`,
+    ],
+    [
+      "a `$:` statement that goes on into the next script is in none",
+      '<script>const foo=x=>x;const bar=1;$: a=foo</script><p>{a}</p><script context="module">\n(bar);\n</script>',
+      `a.svelte: 2:6 ${unterminated}`,
+    ],
+    [
+      "a line comment at the end of a script takes the next one on the line",
+      '<script context="module">let a=1 // x</script><p>{a}</p><script>let b=2;</script>{b}',
+      `a.svelte: 1:72 ${unterminated}`,
+    ],
+    [
+      "markup whose only code is what `let:` declares has code behind the scripts",
+      '<script context="module">const a=1 // x</script><div let:item></div><script>const b=2;</script>',
+      `a.svelte: 1:86 ${unterminated}`,
+    ],
+    [
+      "markup behind both scripts whose only code is what `let:` declares has code behind them",
+      '<script context="module">const a=1 // x</script><script>const b=2;</script><div let:item></div>',
+      `a.svelte: 1:66 ${unterminated}`,
+    ],
+    [
+      "a template that a `$:` statement does not close is not closed by markup",
+      "<script>var a; $: a=`unterminated</script><p>`</p>",
+      "a.svelte: 1:22 null Parsing error: Unterminated template [fatal]",
+    ],
+    [
+      "an empty script behind another ends nothing",
+      '<script>let x=1</script><p>{x}</p><script context="module"></script>',
+      `a.svelte: 1:13 ${isNeverReassigned} [fix 8,15 "const x=1"]`,
+    ],
+    [
+      "a script in the markup is no script",
+      "<script>let x=1</script><div><script></script></div>{x}",
+      `a.svelte: 1:13 ${isNeverReassigned} [fix 8,15 "const x=1"]`,
+    ],
+    [
+      "a template that a script does not close is not closed by markup",
+      "<script>const x=`unterminated</script><p>`</p>",
+      "a.svelte: 1:18 null Parsing error: Unterminated template [fatal]",
+    ],
+    [
+      "a comment that a script does not close is not closed by markup",
+      "<script>let x=1; /* unterminated</script>{x}",
+      "a.svelte: 1:18 null Parsing error: Unterminated comment [fatal]",
+    ],
+    [
+      "the last script decides the parser: JavaScript",
+      '<script lang="ts">let x:number=1;</script><p>{x}</p><script context="module" lang="js">const m=2;</script>{m}',
+      "a.svelte: 1:24 null Parsing error: Unexpected token : [fatal]",
+    ],
+    [
+      "a script in the markup decides the parser where it is the last: JavaScript",
+      '<script lang="ts">let x:number=1;</script><div><script lang="js"></script></div>{x}',
+      "a.svelte: 1:24 null Parsing error: Unexpected token : [fatal]",
+    ],
+    [
+      "a script in the markup decides the parser where it is the last: TypeScript",
+      '<script lang="js">let x:number=1;</script><div><script lang="ts"></script></div>{x}',
+      `a.svelte: 1:23 ${isNeverReassigned} [fix 18,33 "const x:number=1;"]`,
+    ],
+    [
+      "white space around the `=` of `lang` is no part of it",
+      '<script lang= "ts">let x:number=1;</script>{x}',
+      `a.svelte: 1:24 ${isNeverReassigned} [fix 19,34 "const x:number=1;"]`,
+    ],
+    [
+      "white space around the `=` of `lang` of a script in the markup is no part of it",
+      '<script lang="js">let x:number=1;</script><div><script lang = "ts"></script></div>{x}',
+      `a.svelte: 1:23 ${isNeverReassigned} [fix 18,33 "const x:number=1;"]`,
+    ],
+    [
+      "with TypeScript, the render function follows the scripts where the markup has no code",
+      '<script lang="ts">const b=2</script><p></p>',
+      "a.svelte: 1:43 null Parsing error: ',' expected. [fatal]",
+    ],
+    [
+      "with TypeScript, the render function follows the last of the scripts",
+      '<script context="module" lang="ts">const a=1;</script>\n<script lang="ts">const b=2</script>',
+      "a.svelte: 2:36 null Parsing error: ',' expected. [fatal]",
+    ],
+    [
+      "with TypeScript, a `$:` statement at the end of the scripts is a function before the render function",
+      '<script lang="ts">let y=1;$: x=y</script><p></p>',
+      `a.svelte: 1:23 prefer-const 'y' is never reassigned. Use 'const' instead. [fix 18,26 "const y=1;"]`,
+    ],
+    [
+      "with TypeScript, a `$:` statement at the end of the scripts is a function where an empty script follows",
+      '<script lang="ts">let y=1;$: x=y</script><script context="module"></script>',
+      `a.svelte: 1:23 prefer-const 'y' is never reassigned. Use 'const' instead. [fix 18,26 "const y=1;"]`,
+    ],
+    [
+      "the last script decides the parser: TypeScript",
+      '<script context="module" lang="js">const m=2;</script><p>{m}</p><script lang="ts">let x:number=1;</script>{x}',
+      `a.svelte: 1:87 ${isNeverReassigned} [fix 82,97 "const x:number=1;"]`,
+    ],
+  ])(
+    "%s",
+    async (_, text, reported) => {
+      const files = {
+        ...component(text, { "prefer-const": "error", "no-undef": "error" }),
+        ...typescriptParser,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import * as ts from "@typescript-eslint/parser";
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser, parserOptions: { parser: { ts } } }, rules: { "prefer-const": "error", "no-undef": "error" } },
+          ];`,
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(reported);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // For svelte-eslint-parser the statements of a script are in a `SvelteScriptElement`, not in the `Program`, so ESLint's
+  // `canFix` of no-var does not take them.
+  test(
+    "a `var` at the top of a script is reported without a fix",
+    async () => {
+      const text = "<script>var x = 1; console.log(x);</script>\n";
+      const reported = "a.svelte: 1:9 no-var Unexpected var, use let or const instead.";
+      const files = component(text, { "no-var": "error" });
+      const linted = await lint(files, ["-f", "json"], []);
+      expect(summary(linted.raw)).toBe(reported);
+      expect(linted.exitCode).toBe(1);
+      const fixed = await lint(files, ["--fix", "-f", "json"], ["a.svelte"]);
+      expect(fixed.files["a.svelte"]).toBe(text);
+      expect(summary(fixed.raw)).toBe(reported);
+      expect(fixed.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // The same for the other rules that ask whether a statement is in the `Program` or in a list of statements, or that look
+  // at the `body` of the `Program`. What is reported is what ESLint 10.11 reports with svelte-eslint-parser 1.9: of a statement
+  // in a block or a function, not of the same at the top of the script.
+  const inTypeScript = (text: string) => `<script lang="ts">${text}</script>`;
+  test.each([
+    [
+      "prefer-const",
+      "error",
+      "<script>let x; x = 1; console.log(x); { let y; y = 1; console.log(y); }</script>",
+      "a.svelte: 1:48 prefer-const 'y' is never reassigned. Use 'const' instead.",
+    ],
+    [
+      "strict",
+      "error",
+      '<script>"use strict"; function f() { "use strict"; } f();</script>',
+      `a.svelte: 1:38 strict 'use strict' is unnecessary inside of modules. [fix 37,50 ""]`,
+    ],
+    [
+      "no-redeclare",
+      "error",
+      "<script>var a = 1; var a = 2; function f() { var b = 1; var b = 2; return b; } f(a);</script>",
+      "a.svelte: 1:61 no-redeclare 'b' is already defined.",
+    ],
+    [
+      "@typescript-eslint/no-redeclare",
+      "error",
+      inTypeScript("var a = 1; var a = 2; function f() { var b = 1; var b = 2; return b; } f(a);"),
+      "a.svelte: 1:71 @typescript-eslint/no-redeclare 'b' is already defined.",
+    ],
+    [
+      "no-lone-blocks",
+      "error",
+      "<script>{ { console.log(1); } }</script>",
+      "a.svelte: 1:11 no-lone-blocks Nested block is redundant.",
+    ],
+    [
+      "one-var",
+      ["error", "never"],
+      "<script>let a = 1, b = 2; { let c = 1, d = 2; console.log(c, d); } console.log(a, b);</script>",
+      "a.svelte: 1:9 one-var Split 'let' declarations into multiple statements.\n" +
+        `a.svelte: 1:29 one-var Split 'let' declarations into multiple statements. [fix 37,38 "; let"]`,
+    ],
+    [
+      "no-console",
+      "error",
+      "<script>console.log(1); { console.log(2); }</script>",
+      "a.svelte: 1:9 no-console Unexpected console statement.\n" +
+        "a.svelte: 1:27 no-console Unexpected console statement. [1 suggestion]",
+    ],
+    [
+      "vars-on-top",
+      "error",
+      "<script>var a = 1; function f() { var b = 1; return b; } f(a);</script>",
+      "a.svelte: 1:9 vars-on-top All 'var' declarations must be at the top of the function scope.",
+    ],
+    [
+      "no-inner-declarations",
+      ["error", "both", { blockScopedFunctions: "disallow" }],
+      "<script>var a = 1; function f() { var b = 2; return b; } export { f }; console.log(a);</script>",
+      "a.svelte: 1:9 no-inner-declarations Move variable declaration to program root.\n" +
+        "a.svelte: 1:20 no-inner-declarations Move function declaration to program root.",
+    ],
+    [
+      "global-require",
+      "error",
+      "<script>const a = require('a'); console.log(a);</script>",
+      "a.svelte: 1:19 global-require Unexpected require().",
+    ],
+    [
+      "no-unused-labels",
+      "error",
+      '<script>A: "x";</script>',
+      `a.svelte: 1:9 no-unused-labels 'A:' is defined but never used. [fix 8,11 ""]`,
+    ],
+    [
+      "@typescript-eslint/adjacent-overload-signatures",
+      "error",
+      inTypeScript(
+        "function f(a: string): void; function g() {} function f(a: number): void; function f(a: any) {} " +
+          "{ function h(a: string): void; function k() {} function h(a: number): void; function h(a: any) {} k(); h(1); } g(); f(1);",
+      ),
+      "a.svelte: 1:162 @typescript-eslint/adjacent-overload-signatures All h signatures should be adjacent.",
+    ],
+    [
+      "@typescript-eslint/unified-signatures",
+      "error",
+      inTypeScript(
+        "function f(a: string): void; function f(a: number): void; function f(a: any) {} f(1); " +
+          "namespace N { export function g(a: string): void; export function g(a: number): void; export function g(a: any) {} }",
+      ),
+      "a.svelte: 1:173 @typescript-eslint/unified-signatures These overloads can be combined into one signature taking `string | number`.",
+    ],
+    [
+      "@typescript-eslint/no-useless-empty-export",
+      "error",
+      '<script lang="ts" module>export {}; export const a = 1;</script>',
+      "",
+    ],
+  ])(
+    "%s takes no statement of a script for one of the program",
+    async (rule, setting, text, reported) => {
+      const files = {
+        ...component(`${text}\n`, {}),
+        ...typescriptParser,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import * as ts from "@typescript-eslint/parser";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { parser: { ts } } },
+            plugins: { "@typescript-eslint": { meta: { name: "@typescript-eslint/eslint-plugin" } } },
+            rules: ${JSON.stringify({ [rule]: setting })},
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(reported);
+      expect(result.exitCode).toBe(reported ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // Where svelte-eslint-parser and Svelte read a start tag of a block otherwise than it is read here, ESLint lints the component.
+  test.each([
+    [
+      "a value of `lang` that may be a mustache",
+      '<script lang="ts">let x=1;</script><div><script lang="{a}t{s}"></script></div>{x}',
+    ],
+    [
+      "a mustache that ends a value before its end",
+      "<script>let x=1;</script><div><script src={s}ts></script></div>{x}",
+    ],
+    ["a mustache without its end", `<script>let x=1;</script><div><script src="{'a}"></script></div>{x}`],
+    [
+      "a mustache in the start tag of the style at the top level",
+      "<script>let x=1;</script>{x}<style media={m}>p {}</style>",
+    ],
+    [
+      "a mustache of more than a name",
+      "<script>let x=1;</script><svelte:head><script src={new.target}></script></svelte:head>{x}",
+    ],
+    [
+      "a quoted mustache of more than a name",
+      `<script>let x=1;</script><svelte:head><script src="{new.target}"></script></svelte:head>{x}`,
+    ],
+    [
+      "a mustache with a comment",
+      `<script>let x=1;</script><svelte:head><script src="{({s:1})/* } */}"></script></svelte:head>{x}`,
+    ],
+    [
+      "a mustache behind a space",
+      `<script>let x=1;</script><svelte:head><script src=" {new.target}"></script></svelte:head>{x}`,
+    ],
+    ["a mustache behind text", `<script>let x=1;</script><svelte:head><script src="p{x}"></script></svelte:head>{x}`],
+    [
+      "an unquoted mustache behind text",
+      "<script>let x=1;</script><svelte:head><script src=p{x}></script></svelte:head>{x}",
+    ],
+    [
+      "a mustache behind text in a template with a script in it",
+      `<script>let x=1;</script><template data-a="p{x}"><script></script>{x}</template>`,
+    ],
+    ["white space that is not ASCII", '<script lang=\u00a0"ts">let x=1;</script>{x}'],
+    ["a block that closes itself", '<script lang="ts">let x=1;</script>{x}\n<style lang="css"/>'],
+    ["`LANG` of a template", '<script>let x=1;</script><template LANG="pug">p</template>{x}'],
+    [
+      "a script at the top level that svelte-eslint-parser leaves in the markup",
+      "{#if x}{/if}<script>let x=1;</script>",
+    ],
+    // Svelte's words for it name the clauses that the block takes.
+    ["a clause that the block does not take", "<script>let x=1;</script>{#if x}{:then}{/if}"],
+  ])(
+    "ESLint lints a component with %s",
+    async (_, text) => {
+      const result = await lint(component(text, { "prefer-const": "error" }), [], []);
+      // What the parser throws there ends the run.
+      expect(result.stderr).toContain("error: parsed in JavaScript");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // The rule runs here, and its fix makes a component that ESLint lints, as it would lint the file with that text.
+  test(
+    "ESLint lints a component that a fix makes one that is not read here",
+    async () => {
+      const files = {
+        ...svelteParser,
+        "a.svelte": '<script>let x=1;</script><template lang="pug">p</template>{x}',
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const shout = { meta: { fixable: "code" }, create: ({ sourceCode, report }) => ({ Program(node) {
+            const at = sourceCode.text.indexOf('lang="pug"');
+            if (at !== -1) report({ node, message: "Shout.", fix: fixer => fixer.replaceTextRange([at, at + 4], "LANG") });
+          } }) };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { local: { rules: { shout } } },
+            rules: { "local/shout": "error" } }];`,
+      };
+      const result = await lint(files, ["--fix"], ["a.svelte"]);
+      expect(result.stderr).toContain("error: parsed in JavaScript");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  test.each([
+    ["a script that is no block, nor one for Svelte", "<script>let x=1;</script><p>{@html '<script>'}</p>{x}"],
+    [
+      "a mustache in the start tag of a script in the markup",
+      "<script>let x=1;</script>\n<svelte:head><script src={x}></script></svelte:head>",
+    ],
+    [
+      "mustaches of a name and a path in the start tag of a script in the markup",
+      `<script>let x=1;</script>\n<svelte:head><script nonce={x} src="{x.src}"></script></svelte:head>`,
+    ],
+    ["a script in a comment of the markup", "<script>let x=1;</script>\n<p>{/* <script src={x}></script> */ x}</p>"],
+    // Svelte reads the attributes of a block at the top level as they are written.
+    [
+      "braces in a value of the start tag of the style at the top level",
+      `<script>let x=1;</script>\n<style media="a{b}">p {}</style>`,
+    ],
+    // svelte-eslint-parser takes these for templates, which are no blocks without a `lang`.
+    ["a component `Template` that closes itself", "<script>let x=1;</script>\n<Template options={x.y()} {x} />"],
+    [
+      "a component `Template` with a comment and a `language` in it",
+      "<script>let x=1;</script>\n<Template run={() => x.y()}><!-- a --><p language={x}>{x}</p></Template>",
+    ],
+    ["a mustache behind text in a template", `<script>let x=1;</script><template data-a="p{x}">{x}</template>`],
+  ])(
+    "a component with %s is linted here",
+    async (_, text) => {
+      const result = await lint(component(text, { "prefer-const": "error" }), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(
+        `a.svelte: 1:13 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 8,16 "const x=1;"]`,
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // svelte-eslint-parser parses a component as a module, whatever `sourceType` says: what its script declares is no global.
+  test(
+    'a component with `sourceType: "script"` is a module',
+    async () => {
+      const text = "<script>\n  let top = 1;\n  var other = 2;\n  name = 'n';\n</script>\n<p>{top}{other}</p>\n";
+      const files = component(text, { "no-redeclare": "error", "no-implicit-globals": "error" });
+      files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
+        "languageOptions: { parser }",
+        'languageOptions: { parser, sourceType: "script", globals: { top: "readonly", name: "readonly" } }',
+      );
+      const result = await lint(files, ["-f", "json"]);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 4:3 no-implicit-globals Unexpected assignment to read-only global variable.",
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // svelte-eslint-parser reads `\s` between the attributes of a template, and blanks one with a `lang` of another language: `y`
+  // is not read. A `lang` behind a quoted value is an attribute too.
+  test.each([
+    ["\\u00a0 before the `=` of its `lang`", '<template lang ="pug">', false],
+    ["\\ufeff before the `=` of its `lang`", '<template lang﻿="pug">', false],
+    ["\\u00a0 before its `lang`", '<template a="b" lang="pug">', false],
+    ["its `lang` right behind a quoted value", '<template a="b"lang="pug">', true],
+    ["a space behind the `=` of its `lang`", '<template lang= "pug">', true],
+  ])(
+    "a template with %s",
+    async (_, start, isHere) => {
+      const text = `<script>let x=1;</script>${start}{y}</template>{x}`;
+      const result = await lint(component(text, { "prefer-const": "error", "no-undef": "error" }), ["-f", "json"], []);
+      if (!isHere) {
+        expect(result.stderr).toContain("error: parsed in JavaScript");
+        expect(result.exitCode).toBe(2);
+        return;
+      }
+      expect(summary(result.raw)).toBe(
+        `a.svelte: 1:13 prefer-const 'x' is never reassigned. Use 'const' instead. [fix 8,16 "const x=1;"]`,
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // What the rules here report of `let a = 1`, or what ends the run where ESLint lints the component with the parser that throws.
+  const routed = (result: Awaited<ReturnType<typeof lint>>, text: string, isHere: boolean) => {
+    if (!isHere) {
+      expect(result.stderr).toContain("error: parsed in JavaScript");
+      expect(result.exitCode).toBe(2);
+      return;
+    }
+    const at = text.indexOf("let a");
+    const line = text.slice(0, at).split("\n").length;
+    expect(summary(result.raw)).toBe(
+      `a.svelte: ${line}:7 prefer-const 'a' is never reassigned. Use 'const' instead. [fix ${at},${at + 10} "const a = 1;"]`,
+    );
+    expect(result.exitCode).toBe(1);
+  };
+
+  // svelte-eslint-parser calls a function as `compilerOptions.runes` for each component, unless `svelteFeatures.runes` decides.
+  test.each([
+    ["a function", "svelteConfig: { compilerOptions: { runes: () => false } }", false],
+    ["false", "svelteConfig: { compilerOptions: { runes: false } }", true],
+    [
+      "a function after svelteFeatures",
+      "svelteFeatures: { runes: false }, svelteConfig: { compilerOptions: { runes: () => false } }",
+      true,
+    ],
+  ])(
+    "a component whose parserOptions.svelteConfig has runes as %s",
+    async (_, options, isHere) => {
+      const text = "<script>\n  let a = 1;\n</script>\n{a}\n";
+      const files = component(text, { "prefer-const": "error" });
+      files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
+        "languageOptions: { parser }",
+        `languageOptions: { parser, parserOptions: { ${options} } }`,
+      );
+      routed(await lint(files, ["-f", "json"]), text, isHere);
+    },
+    timeout,
+  );
+
+  // typescript-eslint reads `generics` as the type parameters of `void function<..>(){}` in a module of its own, where TypeScript
+  // 5 takes `await` for a name. The parser here does not, so ESLint lints such a component. `out T` it refuses too.
+  test.each([
+    ["await", false],
+    ["out T", true],
+    ["T", true],
+  ])(
+    'a component in TypeScript with generics="%s"',
+    async (generics, isHere) => {
+      const text = `<script lang="ts" generics="${generics}">\n  let a = 1;\n</script>\n{a}\n`;
+      const files = { ...component(text, { "prefer-const": "error" }), ...typescriptParser };
+      files["eslint.config.mjs"] = files["eslint.config.mjs"]
+        .replace('import parser from "svelte-eslint-parser";', '$&\nimport * as ts from "@typescript-eslint/parser";')
+        .replace("languageOptions: { parser }", "languageOptions: { parser, parserOptions: { parser: ts } }");
+      routed(await lint(files, ["-f", "json"]), text, isHere);
+    },
+    timeout,
+  );
+});
+
+// eslint-plugin-svelte as a configuration loads it. The rules here answer for those of its rules that they have, on the components
+// that are linted here, whatever the configuration calls the plugin, and its processor runs here: these throw where ESLint runs
+// them. `more`: the source of more of its rules, which are not here, as properties of an object.
+function sveltePorts(more = "") {
+  return {
+    ...sveltePackage("rules"),
+    "node_modules/eslint-plugin-svelte/index.js": `
+    const here = (name, schema = []) => ({ meta: { schema }, create() { throw new Error(name + " ran in ESLint"); } });
+    const names = [
+      "no-at-html-tags", "no-at-debug-tags", "no-raw-special-elements", "system", "no-dupe-else-if-blocks", "no-dupe-on-directives",
+      "no-dupe-use-directives", "no-export-load-in-svelte-module-in-kit-pages", "no-inspect", "no-object-in-text-mustaches",
+      "no-dupe-style-properties", "no-shorthand-style-property-overrides", "no-unused-svelte-ignore",
+      "no-reactive-functions", "no-reactive-literals", "no-svelte-internal", "no-useless-children-snippet", "require-each-key",
+      "valid-prop-names-in-kit-pages", "infinite-reactive-loop", "no-dom-manipulating", "no-immutable-reactive-statements",
+      "no-not-function-handler", "no-store-async", "prefer-svelte-reactivity", "prefer-writable-derived",
+      "require-event-dispatcher-types", "valid-each-key",
+    ];
+    const options = { type: "object", properties: { reportUnusedDisableDirectives: { type: "boolean" } }, additionalProperties: false };
+    const rules = {
+      ...Object.fromEntries(names.map(it => [it, here(it)])),
+      "comment-directive": here("comment-directive", [options]),
+      "no-unknown-style-directive-property": here("no-unknown-style-directive-property", [{ type: "object" }]),
+      "no-useless-mustaches": here("no-useless-mustaches", [{ type: "object" }]),
+      "no-inner-declarations": here("no-inner-declarations", [{ enum: ["functions", "both"] }, { type: "object" }]),
+      "no-reactive-reassign": here("no-reactive-reassign", [{ type: "object" }]),
+      "no-unnecessary-state-wrap": here("no-unnecessary-state-wrap", [{ type: "object" }]),
+      ${more}
+    };
+    const fails = () => { throw new Error("the processor ran in ESLint"); };
+    const svelte = { preprocess: fails, postprocess: fails, supportsAutofix: true };
+    module.exports = { meta: { name: "eslint-plugin-svelte", version: "3.23.1" }, rules, processors: { svelte, ".svelte": svelte } };`,
+  };
+}
+
+const sveltePlugin = sveltePorts();
+
+// `shout` of `shouting` without its fix.
+const quietShout = `{
+  create: ({ report }) => ({
+    Line: ({ lines }) => lines.forEach((line, i) => line.includes("LOUD") && report({ line: i + 1, message: "Shouting." })),
+  }),
+}`;
+
+// A component, linted with the rules of eslint-plugin-svelte as `svelte/..` and as `sv/..`, and with `local/shout`, which only
+// ESLint runs: see `shouting`.
+function svelteRules(text: string, rules: Record<string, unknown>) {
+  return {
+    ...shouting(text, {}),
+    ...sveltePorts(`shout: ${quietShout},`),
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      import svelte from "eslint-plugin-svelte";
+      export default [{
+        files: ["**/*.svelte"],
+        languageOptions: { parser },
+        plugins: { svelte, sv: svelte, local: svelte },
+        linterOptions: { reportUnusedDisableDirectives: "error" },
+        rules: ${JSON.stringify(rules)},
+      }];`,
+  };
+}
+
+// `probe/component`, a rule of a JavaScript plugin that runs in the host on the tree and the scopes of svelte-eslint-parser that
+// the component is presented as, and reports what it sees at the `Program`, as JSON. Places are `type@start`, ranges `start-end`.
+// - `nodes`: each node of the component, and each node of code that is the child of one: `type start-end < parent`.
+// - `bindings`: each variable that is declared outside the scripts: `[name, the block of its scope, the node of its
+//   definition, the nodes of the component that its references are in]`.
+// - `references`: each reference of each scope, `name start-end rw -> variable`, the variable `name@start-end` of the name of
+//   its definition, or `null`.
+const componentProbe = `{
+  create: context => ({
+    Program(program) {
+      const { scopeManager, visitorKeys } = context.sourceCode;
+      const isSvelte = node => node.type.startsWith("Svelte");
+      const at = node => (node ? node.type + "@" + node.range[0] : "null");
+      const range = node => node.range[0] + "-" + node.range[1];
+      const owner = node => {
+        for (let it = node.parent; it; it = it.parent) if (isSvelte(it)) return it;
+        return null;
+      };
+      const nodes = [];
+      const visit = node => {
+        if (!node || typeof node.type !== "string") return;
+        const parent = node.parent ?? null;
+        const isOwn = node === program || isSvelte(node);
+        nodes.push(node.type + " " + range(node) + " < " + at(parent));
+        if (isOwn) for (const key of visitorKeys[node.type] ?? []) [node[key]].flat().forEach(visit);
+      };
+      visit(program);
+      const bindings = [];
+      const references = [];
+      for (const scope of scopeManager.scopes) {
+        for (const variable of scope.variables) {
+          const [definition] = variable.defs;
+          const declaredIn = definition && owner(definition.name);
+          if (!declaredIn || declaredIn.type === "SvelteScriptElement") continue;
+          const read = variable.references.filter(it => it.identifier !== definition.name);
+          bindings.push([variable.name, at(scope.block), at(definition.node), read.map(it => at(owner(it.identifier)))]);
+        }
+        for (const reference of scope.references) {
+          const { identifier, resolved } = reference;
+          const flags = (reference.isRead() ? "r" : "") + (reference.isWrite() ? "w" : "");
+          const name = resolved?.defs[0]?.name;
+          const variable = name ? resolved.name + "@" + range(name) : "null";
+          references.push(identifier.name + " " + range(identifier) + " " + flags + " -> " + variable);
+        }
+      }
+      context.report({ node: program, message: JSON.stringify({ nodes: nodes.sort(), bindings, references: references.sort() }) });
+    },
+  }),
+}`;
+
+// `svelteRules` with `probe/component` on.
+function probing(text: string, rules: Record<string, unknown> = { "svelte/no-at-html-tags": "error" }) {
+  const files = svelteRules(text, { ...rules, "probe/component": "error" });
+  files["eslint.config.mjs"] = files["eslint.config.mjs"]
+    .replace("export default [{", `const probe = { rules: { component: ${componentProbe} } };\n      export default [{`)
+    .replace("plugins: { svelte,", "plugins: { probe, svelte,");
+  return files;
+}
+
+interface Probed {
+  nodes: string[];
+  bindings: [name: string, block: string, node: string, references: string[]][];
+  references: string[];
+}
+
+// What `probe/component` saw of the first file.
+function probed(raw: string): Probed {
+  const [{ messages }] = JSON.parse(raw);
+  return JSON.parse(messages.find((it: { ruleId: string }) => it.ruleId === "probe/component").message);
+}
+
+describe.concurrent("the rules of eslint-plugin-svelte here", () => {
+  test(
+    "run on a component in the place of those of the package, under any name of it, and leave what ESLint runs",
+    async () => {
+      const text = "<script>\n  let html = 'LOUD';\n</script>\n<p>{@html html}</p>{@debug html}\n";
+      const rules = { "svelte/no-at-html-tags": "error", "sv/no-at-debug-tags": "warn", "local/shout": "error" };
+      const result = await lint(svelteRules(text, rules), ["-f", "json"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 2:1 local/shout Shouting.
+        a.svelte: 4:4 svelte/no-at-html-tags \`{@html}\` can lead to XSS attack.
+        a.svelte: 4:20 sv/no-at-debug-tags Unexpected \`{@debug}\`. [1 suggestion]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "are native to --doctor, under any name of the plugin",
+    async () => {
+      const rules = { "svelte/no-at-html-tags": "error", "sv/no-at-debug-tags": "warn", "local/shout": "error" };
+      const result = await lint(svelteRules("<p>{@html a}</p>\n", rules), ["--doctor", "-f", "json"]);
+      const { files, rules: counted } = JSON.parse(result.raw);
+      expect({ by_eslint: files.by_eslint, native: counted.native, javascript: counted.javascript }).toEqual({
+        by_eslint: {},
+        native: ["sv/no-at-debug-tags", "svelte/no-at-html-tags"],
+        javascript: { "eslint-plugin-svelte": ["local/shout"] },
+      });
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "are native to --doctor where the component is linted here, and its other components go to ESLint",
+    async () => {
+      const rules = { "svelte/no-at-html-tags": "error" };
+      const files = {
+        ...svelteRules("<p>{@html a}</p>\n", rules),
+        // What is in a template whose `lang` is not written in lower case is not read here as Svelte reads it.
+        "b.svelte": '<script>let x = 1;</script><template LANG="pug">p</template>{x}\n',
+      };
+      const result = await lint(files, ["--doctor", "-f", "json"]);
+      const { files: counted, rules: listed } = JSON.parse(result.raw);
+      expect({ by_eslint: counted.by_eslint, native: listed.native }).toEqual({
+        by_eslint: { "*.svelte": 1 },
+        native: ["svelte/no-at-html-tags"],
+      });
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "run where only a comment of the component turns them on, under any name of the plugin",
+    async () => {
+      const text = `<script>/* eslint svelte/no-at-html-tags: "error", sv/no-at-debug-tags: "warn" */ let a = "x";</script>{@html a}{@debug a}\n`;
+      const result = await lint(svelteRules(text, {}), ["-f", "json"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 1:104 svelte/no-at-html-tags \`{@html}\` can lead to XSS attack.
+        a.svelte: 1:113 sv/no-at-debug-tags Unexpected \`{@debug}\`. [1 suggestion]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // A fake `eslint` whose `Linter` runs the rules it is given on a `Program` of one node, which has its range: `element`, after a
+  // fix another one. It calls each listener once, with the `Program` where the key is about it alone, else with the element, and a
+  // code path end with the `Program`, as ESLint does.
+  const traversingEslint = (element: object) => ({
+    "node_modules/eslint/lib/config/flat-config-array.js": `
+      exports.FlatConfigArray = class extends Array {
+        constructor(configs) {
+          super();
+          this.push(...configs);
+        }
+        normalize() {}
+        getConfig() {
+          const [rules, plugins] = ["rules", "plugins"].map(key => Object.assign({}, ...Array.from(this, it => it[key])));
+          return { ...Object.assign({}, ...this), rules, plugins, getRuleDefinition(id) { const [prefix, name] = id.split("/"); return this.plugins[prefix]?.rules[name]; } };
+        }
+      };`,
+    "node_modules/eslint/index.js": `
+      exports.Linter = class {
+        verify(text, configs, { filename, ruleFilter }) {
+          const config = configs.getConfig(filename);
+          const loc = { start: { line: 1, column: 0 }, end: { line: 1, column: text.length } };
+          const program = { type: "Program", range: [0, text.length], loc, body: [] };
+          const element = { ...${JSON.stringify(element)}, range: [0, text.length], loc, parent: program, text };
+          program.body.push(element);
+          const messages = [];
+          const listeners = [];
+          for (const [id, setting] of Object.entries(config.rules)) {
+            const [severity] = [setting].flat();
+            if (severity === "off" || !ruleFilter({ ruleId: id, severity: 2 })) continue;
+            const report = ({ node, message, fix }) =>
+              messages.push({ ruleId: id, severity: 2, message, line: node.loc.start.line, column: node.loc.start.column + 1, fix });
+            listeners.push(config.getRuleDefinition(id).create({ id, report }));
+          }
+          for (const it of listeners) {
+            for (const [key, listener] of Object.entries(it)) {
+              if (key === "onCodePathEnd") listener({}, program);
+              else listener(key.startsWith("Program") && !key.includes(">") ? program : element);
+            }
+          }
+          return messages.sort((a, b) => a.line - b.line || a.column - b.column);
+        }
+        getSuppressedMessages() {
+          return [];
+        }
+      };`,
+  });
+
+  // ESLint sorts what it reports by line and column alone. What starts at one place stays in the order of its traversal: on
+  // entering a node before on leaving it, of nodes with one range the outer first, and on one node the less specific selector
+  // first, then the order of the rules. That decides which of two fixes of one range is applied. Here a rule that only ESLint
+  // runs fixes what `svelte/no-raw-special-elements` fixes, which listens with `SvelteElement[kind="html"]`.
+  test.each([
+    ["on leaving the element, after the rule here", "SvelteElement:exit", true, "<svelte:head>x</svelte:head>"],
+    ["on entering it by its type, before the rule here", "SvelteElement", true, "<svelte:head>local</svelte:head>"],
+    ["by `*`, which says less than a type, before the rule here", "*", false, "<svelte:head>local</svelte:head>"],
+    [
+      "by a child of the program, which has no attribute, before the rule here",
+      "Program > SvelteElement",
+      false,
+      "<svelte:head>local</svelte:head>",
+    ],
+    [
+      "by a sibling, which has no attribute, before the rule here",
+      "SvelteText + SvelteElement",
+      false,
+      "<svelte:head>local</svelte:head>",
+    ],
+    [
+      "by two attributes, after the rule here",
+      'SvelteElement[kind="html"][name.name="head"]',
+      true,
+      "<svelte:head>x</svelte:head>",
+    ],
+    [
+      "by one attribute, in the order of the text",
+      'SvelteElement[name.name="head"]',
+      true,
+      "<svelte:head>x</svelte:head>",
+    ],
+    [
+      "by the selector of the rule here, in the order of the rules",
+      'SvelteElement[kind="html"]',
+      true,
+      "<svelte:head>local</svelte:head>",
+    ],
+    [
+      "by two attributes beside a class that does not exist, after the rule here",
+      "SvelteElement:matches(*, :unknown)[kind=html][name.name=head]",
+      true,
+      "<svelte:head>x</svelte:head>",
+    ],
+    [
+      "on the program, which has the range of the element, before the rule here",
+      "Program[body]",
+      false,
+      "<svelte:head>local</svelte:head>",
+    ],
+    [
+      "on the program by two attributes, before the rule here",
+      "Program[type][body]",
+      false,
+      "<svelte:head>local</svelte:head>",
+    ],
+  ])(
+    "at one place come after what ESLint's own rules report where it reports that later: %s",
+    async (_, listener, isListedFirst, fixed) => {
+      const rules = ["local/local", "svelte/no-raw-special-elements"];
+      const files = {
+        ...svelteRules("<head>x</head>", {}),
+        ...traversingEslint({ type: "SvelteElement", kind: "html" }),
+        ...sveltePorts(`local: {
+          create: ({ report }) => ({
+            ${JSON.stringify(listener)}(node) {
+              const element = node.type === "Program" ? node.body[0] : node;
+              if (element.text === "<head>x</head>") report({ node: element, message: "Local.", fix: { range: [1, 9], text: "head>local</" } });
+            },
+          }),
+        },`),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, local: svelte },
+            rules: ${JSON.stringify(Object.fromEntries((isListedFirst ? rules : rules.toReversed()).map(it => [it, "error"])))},
+          }];`,
+      };
+      const result = await lint(files, ["--fix"], ["a.svelte"]);
+      expect(result.files["a.svelte"]).toBe(fixed);
+    },
+    timeout,
+  );
+
+  // ESLint ends the code path of the program after every listener of `Program:exit`, where `no-unused-vars` reports, whatever
+  // the order of the rules.
+  test(
+    "come after what the rules here report when the program ends where ESLint's own report when its code path ends",
+    async () => {
+      const text = "<script>const unused = 1;</script>";
+      const files = {
+        ...svelteRules(text, {}),
+        ...traversingEslint({ type: "SvelteScriptElement" }),
+        ...sveltePorts(`local: {
+          create: ({ report }) => ({
+            onCodePathEnd(codePath, node) {
+              if (node.type === "Program") report({ node: { loc: { start: { line: 1, column: 14 } } }, message: "Local." });
+            },
+          }),
+        },`),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import local from "eslint-plugin-svelte";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { local },
+            rules: { "local/local": "error", "no-unused-vars": "error" },
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 1:15 no-unused-vars 'unused' is assigned a value but never used.
+        a.svelte: 1:15 local/local Local."
+      `);
+    },
+    timeout,
+  );
+
+  // A node of `tree`: its type, its range, and what is in it.
+  type Tree = [type: string, start: number, end: number, children?: Tree[]];
+
+  // A fake `eslint` whose `Linter` has `tree` of the component `text` and calls each listener of a rule once: with the node at
+  // `on` in the order of a walk, and for an event of a code path with that node last, as ESLint does. The children of a node are
+  // what it has under its only visitor key.
+  const listeningEslint = (text: string, tree: Tree, on: number) => ({
+    ...traversingEslint({}),
+    "node_modules/eslint/index.js": `
+      exports.Linter = class {
+        verify(text, configs, { filename, ruleFilter }) {
+          if (text !== ${JSON.stringify(text)}) return [];
+          const config = configs.getConfig(filename);
+          const walked = [];
+          const node = ([type, start, end, children = []], parent) => {
+            const it = { type, range: [start, end], loc: { start: { line: 1, column: start }, end: { line: 1, column: end } }, parent };
+            walked.push(it);
+            it.children = children.map(child => node(child, it));
+            return it;
+          };
+          node(${JSON.stringify(tree)}, null);
+          const events = ["onCodePathStart", "onCodePathEnd", "onCodePathSegmentStart", "onCodePathSegmentEnd", "onUnreachableCodePathSegmentEnd"];
+          const messages = [];
+          for (const [id, setting] of Object.entries(config.rules)) {
+            const [severity] = [setting].flat();
+            if (severity === "off" || !ruleFilter({ ruleId: id, severity: 2 })) continue;
+            const report = ({ node, loc, message, fix }) =>
+              messages.push({ ruleId: id, severity: 2, message, line: loc.start.line, column: loc.start.column + 1, fix });
+            const sourceCode = { visitorKeys: new Proxy({}, { get: () => ["children"] }) };
+            for (const [key, listener] of Object.entries(config.getRuleDefinition(id).create({ id, report, sourceCode }))) {
+              if (events.includes(key)) listener({}, walked[${on}]);
+              else listener(walked[${on}]);
+            }
+          }
+          return messages.sort((a, b) => a.line - b.line || a.column - b.column);
+        }
+        getSuppressedMessages() {
+          return [];
+        }
+      };`,
+  });
+
+  // What starts at one place comes in the order of ESLint's traversal, wherever its rule runs: the rules here say what their
+  // listeners are called with, on the nodes of Bun's program or of the component, also when they listen by type alone, and on
+  // the steps of a code path.
+  test.each([
+    [
+      "by the type of the node alone, in the order of the rules",
+      "<script>debugger;</script>",
+      ["Program", 0, 26, [["SvelteScriptElement", 0, 26, [["DebuggerStatement", 8, 17]]]]],
+      { "no-debugger": "error" },
+      ["DebuggerStatement", 2, 8],
+      ["no-debugger", "local/local"],
+      false,
+    ],
+    [
+      "by a selector of the same specificity as the type of the node, in the order of their text",
+      "<script>let x = 1;</script>{@debug x}",
+      [
+        "Program",
+        0,
+        37,
+        [
+          ["SvelteScriptElement", 0, 27],
+          ["SvelteDebugTag", 27, 37, [["Identifier", 35, 36]]],
+        ],
+      ],
+      { "svelte/no-at-debug-tags": "error" },
+      [":not(SvelteAttribute)", 2, 27],
+      ["local/local", "svelte/no-at-debug-tags"],
+      false,
+    ],
+    [
+      "on a node that has the range of that of the rule here, which ESLint enters first",
+      "<script>({ x })\n</script>",
+      [
+        "Program",
+        0,
+        25,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            25,
+            [
+              [
+                "ExpressionStatement",
+                8,
+                15,
+                [
+                  [
+                    "ObjectExpression",
+                    9,
+                    14,
+                    [
+                      [
+                        "Property",
+                        11,
+                        12,
+                        [
+                          ["Identifier", 11, 12],
+                          ["Identifier", 11, 12],
+                        ],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "no-restricted-syntax": ["error", { selector: "Identifier", message: "Native." }] },
+      ["Property[type]", 4, 11],
+      ["local/local", "no-restricted-syntax", "no-restricted-syntax"],
+      false,
+    ],
+    [
+      "on entering the name of a rune, after entering the call around it",
+      "<script>$inspect(1)</script>",
+      [
+        "Program",
+        0,
+        28,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            28,
+            [
+              [
+                "ExpressionStatement",
+                8,
+                19,
+                [
+                  [
+                    "CallExpression",
+                    8,
+                    19,
+                    [
+                      ["Identifier", 8, 16],
+                      ["Literal", 17, 18],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "svelte/no-inspect": "error" },
+      ["CallExpression", 3, 8],
+      ["local/local", "svelte/no-inspect"],
+      false,
+    ],
+    [
+      "on leaving the function that is bound, which the rule here does not listen to, before leaving the call",
+      "<script>foo(function () { return 1; }.bind(this));</script>",
+      [
+        "Program",
+        0,
+        59,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            59,
+            [
+              [
+                "ExpressionStatement",
+                8,
+                50,
+                [
+                  [
+                    "CallExpression",
+                    8,
+                    49,
+                    [
+                      ["Identifier", 8, 11],
+                      [
+                        "CallExpression",
+                        12,
+                        48,
+                        [
+                          [
+                            "MemberExpression",
+                            12,
+                            42,
+                            [
+                              ["FunctionExpression", 12, 37, [["BlockStatement", 24, 37]]],
+                              ["Identifier", 38, 42],
+                            ],
+                          ],
+                          ["ThisExpression", 43, 47],
+                        ],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "no-extra-bind": "error" },
+      ["CallExpression:exit", 5, 38],
+      ["no-extra-bind", "local/local"],
+      true,
+    ],
+    [
+      "on a statement without `;`, which ESLint enters before the call in it",
+      "<script>alert()</script>",
+      [
+        "Program",
+        0,
+        24,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            24,
+            [["ExpressionStatement", 8, 15, [["CallExpression", 8, 15, [["Identifier", 8, 13]]]]]],
+          ],
+        ],
+      ],
+      { "no-alert": "error" },
+      ["ExpressionStatement", 2, 8],
+      ["local/local", "no-alert"],
+      false,
+    ],
+    [
+      "on entering a function by the start of its code path, before the listeners of selectors there",
+      "<script>function f() {} </script>",
+      [
+        "Program",
+        0,
+        33,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            33,
+            [
+              [
+                "FunctionDeclaration",
+                8,
+                23,
+                [
+                  ["Identifier", 17, 18],
+                  ["BlockStatement", 21, 23],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "no-empty-function": "error" },
+      ["onCodePathStart", 2, 21],
+      ["local/local", "no-empty-function"],
+      false,
+    ],
+    [
+      "on entering the name of a type parameter of generics, after entering the parameter of the same range",
+      '<script lang="ts" generics="$inspect"></script>',
+      [
+        "Program",
+        0,
+        47,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            47,
+            [
+              [
+                "SvelteStartTag",
+                0,
+                38,
+                [["SvelteGenericsDirective", 18, 37, [["TSTypeParameter", 28, 36, [["Identifier", 28, 36]]]]]],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "svelte/no-inspect": "error" },
+      ["TSTypeParameter", 4, 28],
+      ["local/local", "svelte/no-inspect"],
+      false,
+    ],
+    ...[
+      [
+        "the value of a shorthand attribute",
+        "<A {$inspect}/>",
+        [
+          "Program",
+          0,
+          15,
+          [
+            [
+              "SvelteElement",
+              0,
+              15,
+              [
+                [
+                  "SvelteStartTag",
+                  0,
+                  15,
+                  [
+                    ["SvelteName", 1, 2],
+                    [
+                      "SvelteShorthandAttribute",
+                      3,
+                      13,
+                      [
+                        ["Identifier", 4, 12],
+                        ["Identifier", 4, 12],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+        6,
+        4,
+      ],
+      [
+        "the value of a shorthand property",
+        "<script>({ $inspect })\n</script>",
+        [
+          "Program",
+          0,
+          32,
+          [
+            [
+              "SvelteScriptElement",
+              0,
+              32,
+              [
+                [
+                  "ExpressionStatement",
+                  8,
+                  22,
+                  [
+                    [
+                      "ObjectExpression",
+                      9,
+                      21,
+                      [
+                        [
+                          "Property",
+                          11,
+                          19,
+                          [
+                            ["Identifier", 11, 19],
+                            ["Identifier", 11, 19],
+                          ],
+                        ],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+        6,
+        11,
+      ],
+    ].map(([what, text, tree, on, column]) => [
+      `on entering ${what}, after leaving its key of the same range`,
+      text,
+      tree,
+      { "svelte/no-inspect": "error" },
+      ["Identifier", on, column],
+      ["svelte/no-inspect", "local/local", "svelte/no-inspect"],
+      true,
+    ]),
+    [
+      "on entering the name of `load` in a route, after entering its declarator",
+      '<script context="module">export const load = () => {};</script>',
+      [
+        "Program",
+        0,
+        63,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            63,
+            [
+              [
+                "ExportNamedDeclaration",
+                25,
+                54,
+                [
+                  [
+                    "VariableDeclaration",
+                    32,
+                    54,
+                    [
+                      [
+                        "VariableDeclarator",
+                        38,
+                        53,
+                        [
+                          ["Identifier", 38, 42],
+                          ["ArrowFunctionExpression", 45, 53],
+                        ],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "svelte/no-export-load-in-svelte-module-in-kit-pages": "error" },
+      ["VariableDeclarator", 4, 38, "src/routes/+page.svelte"],
+      ["local/local", "svelte/no-export-load-in-svelte-module-in-kit-pages"],
+      false,
+    ],
+    ...[true, false].map(isLocalFirst => [
+      `on a \`$:\` statement, a \`SvelteReactiveStatement\` of svelte-eslint-parser, in the order of the rules: ${isLocalFirst ? "ESLint's first" : "ESLint's last"}`,
+      "<script>$: a=1;</script>",
+      [
+        "Program",
+        0,
+        24,
+        [
+          [
+            "SvelteScriptElement",
+            0,
+            24,
+            [
+              [
+                "SvelteReactiveStatement",
+                8,
+                15,
+                [
+                  [
+                    "ExpressionStatement",
+                    11,
+                    15,
+                    [
+                      [
+                        "AssignmentExpression",
+                        11,
+                        14,
+                        [
+                          ["Identifier", 11, 12],
+                          ["Literal", 13, 14],
+                        ],
+                      ],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+        ],
+      ],
+      { "svelte/no-immutable-reactive-statements": "error" },
+      ["SvelteReactiveStatement", 2, 13],
+      isLocalFirst
+        ? ["local/local", "svelte/no-immutable-reactive-statements"]
+        : ["svelte/no-immutable-reactive-statements", "local/local"],
+      isLocalFirst,
+    ]),
+    ...["FunctionDeclaration:exit", "onUnreachableCodePathSegmentEnd", "onCodePathEnd", "onCodePathEnd:first"].map(
+      listener => {
+        const [key, first] = listener.split(":first");
+        return [
+          first === undefined
+            ? `on leaving a function by \`${key}\`, before the end of its code path where the rule here reports`
+            : "at the end of the code path of a function, in the order of the rules",
+          "<script>function f() { return; } </script>",
+          [
+            "Program",
+            0,
+            42,
+            [
+              [
+                "SvelteScriptElement",
+                0,
+                42,
+                [
+                  [
+                    "FunctionDeclaration",
+                    8,
+                    32,
+                    [
+                      ["Identifier", 17, 18],
+                      ["BlockStatement", 21, 32, [["ReturnStatement", 23, 30]]],
+                    ],
+                  ],
+                ],
+              ],
+            ],
+          ],
+          { "no-useless-return": "error" },
+          [key, 2, 23],
+          key === "onCodePathEnd" && first === undefined
+            ? ["no-useless-return", "local/local"]
+            : ["local/local", "no-useless-return"],
+          first !== undefined,
+        ];
+      },
+    ),
+  ] as [
+    string,
+    string,
+    Tree,
+    Record<string, unknown>,
+    [key: string, on: number, column: number, route?: string],
+    string[],
+    boolean,
+  ][])(
+    "at one place come where ESLint has them: %s",
+    async (_, text, tree, native, [key, on, column, route], expected, isLocalFirst) => {
+      const rules = isLocalFirst ? { "local/local": "error", ...native } : { ...native, "local/local": "error" };
+      const isTypeScript = text.includes('lang="ts"');
+      const files: Record<string, string> = {
+        ...svelteRules(text, {}),
+        ...(isTypeScript ? typescriptParser : {}),
+        ...listeningEslint(text, tree, on),
+        ...sveltePorts(`local: {
+          create: ({ report }) => ({
+            ${JSON.stringify(key)}() {
+              report({ loc: { start: { line: 1, column: ${column} } }, message: "Local." });
+            },
+          }),
+        },`),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          ${isTypeScript ? 'import * as ts from "@typescript-eslint/parser";' : ""}
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser${isTypeScript ? ", parserOptions: { parser: ts }" : ""} },
+            plugins: { svelte, local: svelte },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+      };
+      // A route of SvelteKit.
+      if (route) {
+        files[route] = files["a.svelte"];
+        files["package.json"] = JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } });
+        delete files["a.svelte"];
+      }
+      const result = await lint(files, ["-f", "json", route ?? "a.svelte"], []);
+      const [{ messages }] = JSON.parse(result.raw);
+      expect(messages.map(it => `${it.line}:${it.column} ${it.ruleId}`)).toEqual(
+        expected.map(it => `1:${column + 1} ${it}`),
+      );
+    },
+    timeout,
+  );
+
+  test(
+    "report where the component has it, in UTF-16 code units, behind a byte order mark and CRLF line breaks",
+    async () => {
+      const text =
+        "\uFEFF<script>\r\n  let a = '\u{1F600}';\r\n</script>\r\n<p>\u{1F600} {@html a}</p>{@debug a}\r\n<head>é</head>\r\n";
+      const rules = {
+        "svelte/no-at-html-tags": "error",
+        "svelte/no-at-debug-tags": "error",
+        "svelte/no-raw-special-elements": "error",
+      };
+      const result = await lint(svelteRules(text, rules), ["-f", "json"], []);
+      const [{ messages }] = JSON.parse(result.raw);
+      expect(
+        messages.map(it => [
+          `${it.line}:${it.column}-${it.endLine}:${it.endColumn}`,
+          it.ruleId,
+          it.fix?.range,
+          it.fix?.text,
+          it.suggestions?.[0]?.fix,
+        ]),
+      ).toMatchInlineSnapshot(`
+        [
+          [
+            "4:7-4:16",
+            "svelte/no-at-html-tags",
+            undefined,
+            undefined,
+            undefined,
+          ],
+          [
+            "4:20-4:30",
+            "svelte/no-at-debug-tags",
+            undefined,
+            undefined,
+            {
+              "range": [
+                57,
+                67,
+              ],
+              "text": "",
+            },
+          ],
+          [
+            "5:1-5:15",
+            "svelte/no-raw-special-elements",
+            [
+              70,
+              78,
+            ],
+            "svelte:head>é</svelte:",
+            undefined,
+          ],
+        ]
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "fix with the rules that run on the program, where their fixes overlap",
+    async () => {
+      const text = "<script>\n  let a = 1;\n</script>\n<head>{!!a ? 1 : 2}</head>\n";
+      const rules = {
+        "svelte/no-raw-special-elements": "error",
+        "no-extra-boolean-cast": "error",
+        "prefer-const": "error",
+      };
+      const result = await lint(svelteRules(text, rules), ["--fix"], ["a.svelte"]);
+      expect(result.files["a.svelte"]).toBe(
+        "<script>\n  const a = 1;\n</script>\n<svelte:head>{a ? 1 : 2}</svelte:head>\n",
+      );
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "are what the comments of the program disable, and HTML comments are not, as without the processor",
+    async () => {
+      const text = [
+        "<script>",
+        "  /* eslint-disable svelte/no-at-debug-tags */",
+        "  // eslint-disable-next-line sv/no-at-html-tags",
+        "  let a = 1;",
+        "</script>",
+        "{@debug a}",
+        "<p>{@html a /* eslint-disable-line svelte/no-at-html-tags */}</p>",
+        "<!-- eslint-disable-next-line svelte/no-at-html-tags -->",
+        "<p>{@html a}</p>",
+        "",
+      ].join("\n");
+      const rules = { "svelte/no-at-html-tags": "error", "svelte/no-at-debug-tags": "error" };
+      const result = await lint(svelteRules(text, rules), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 3:3 null Unused eslint-disable directive (no problems were reported from 'sv/no-at-html-tags'). [fix 58,104 " "]
+        a.svelte: 9:4 svelte/no-at-html-tags \`{@html}\` can lead to XSS attack.
+        a.svelte: 6:1 svelte/no-at-debug-tags Unexpected \`{@debug}\`. [1 suggestion] [suppressed: ]
+        a.svelte: 7:4 svelte/no-at-html-tags \`{@html}\` can lead to XSS attack. [suppressed: ]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "see the component that fixes have made, on each pass",
+    async () => {
+      const text = "<script>let a = '';</script><p>{@html a}</p>\n";
+      const rules = { "svelte/no-at-html-tags": "error", "prefer-const": "error" };
+      const result = await lint(svelteRules(text, rules), ["--fix-dry-run", "-f", "json"], []);
+      expect(summary(result.raw)).toBe("a.svelte: 1:34 svelte/no-at-html-tags `{@html}` can lead to XSS attack.");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "see the component as svelte-eslint-parser has it, with the code of its program in it",
+    async () => {
+      // From the expression of the value of the attribute up to the `Program`, and a script with its statement.
+      const text = "<script>\n  let value = 0;\n</script>\n<p title={value}>{value}</p>\n";
+      const result = await lint(probing(text), ["-f", "json"]);
+      expect(probed(result.raw).nodes).toMatchInlineSnapshot(`
+        [
+          "Identifier 46-51 < SvelteMustacheTag@45",
+          "Identifier 54-59 < SvelteMustacheTag@53",
+          "Program 0-65 < null",
+          "SvelteAttribute 39-52 < SvelteStartTag@36",
+          "SvelteElement 36-64 < Program@0",
+          "SvelteEndTag 26-35 < SvelteScriptElement@0",
+          "SvelteEndTag 60-64 < SvelteElement@36",
+          "SvelteMustacheTag 45-52 < SvelteAttribute@39",
+          "SvelteMustacheTag 53-60 < SvelteElement@36",
+          "SvelteName 1-7 < SvelteScriptElement@0",
+          "SvelteName 37-38 < SvelteElement@36",
+          "SvelteName 39-44 < SvelteAttribute@39",
+          "SvelteScriptElement 0-35 < Program@0",
+          "SvelteStartTag 0-8 < SvelteScriptElement@0",
+          "SvelteStartTag 36-53 < SvelteElement@36",
+          "SvelteText 35-36 < Program@0",
+          "VariableDeclaration 11-25 < SvelteScriptElement@0",
+        ]
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // What svelte-eslint-parser 1.9.0 makes of each, as a rule of a JavaScript plugin sees it (`probe/component`): every node of
+  // the component and every node of code in one, and the nodes of the component that the references of what blocks, directives
+  // and snippets declare are in.
+  test.each([
+    [
+      "names of directives that are code, and names of components with dots",
+      "<C let:item><div use:item style:item>{item}</div></C><UI.Card.Sub use:a.b />",
+      [
+        "Identifier 1-2 < SvelteElement@0",
+        "Identifier 21-25 < SvelteDirectiveKey@17",
+        "Identifier 32-36 < SvelteDirectiveKey@26",
+        "Identifier 38-42 < SvelteMustacheTag@37",
+        "Identifier 54-56 < SvelteMemberExpressionName@54",
+        "Identifier 7-11 < SvelteDirective@3",
+        "MemberExpression 70-73 < SvelteDirectiveKey@66",
+        "Program 0-76 < null",
+        "SvelteDirective 17-25 < SvelteStartTag@12",
+        "SvelteDirective 3-11 < SvelteStartTag@0",
+        "SvelteDirective 66-73 < SvelteStartTag@53",
+        "SvelteDirectiveKey 17-25 < SvelteDirective@17",
+        "SvelteDirectiveKey 26-36 < SvelteStyleDirective@26",
+        "SvelteDirectiveKey 3-11 < SvelteDirective@3",
+        "SvelteDirectiveKey 66-73 < SvelteDirective@66",
+        "SvelteElement 0-53 < Program@0",
+        "SvelteElement 12-49 < SvelteElement@0",
+        "SvelteElement 53-76 < Program@0",
+        "SvelteEndTag 43-49 < SvelteElement@12",
+        "SvelteEndTag 49-53 < SvelteElement@0",
+        "SvelteMemberExpressionName 54-61 < SvelteMemberExpressionName@54",
+        "SvelteMemberExpressionName 54-65 < SvelteElement@53",
+        "SvelteMustacheTag 37-43 < SvelteElement@12",
+        "SvelteName 13-16 < SvelteElement@12",
+        "SvelteName 57-61 < SvelteMemberExpressionName@54",
+        "SvelteName 62-65 < SvelteMemberExpressionName@54",
+        "SvelteName 7-11 < SvelteDirectiveKey@3",
+        "SvelteStartTag 0-12 < SvelteElement@0",
+        "SvelteStartTag 12-37 < SvelteElement@12",
+        "SvelteStartTag 53-76 < SvelteElement@53",
+        "SvelteStyleDirective 26-36 < SvelteStartTag@12",
+      ],
+      [["item", ["SvelteDirectiveKey@17", "SvelteDirectiveKey@26", "SvelteMustacheTag@37"]]],
+    ],
+    [
+      "clauses without children",
+      "{#if a}{:else}{/if}{#each xs as x}{:else}{/each}{#await p}{:then v}{:catch e}{/await}{#await p then}{/await}",
+      [
+        "Identifier 26-28 < SvelteEachBlock@19",
+        "Identifier 32-33 < SvelteEachBlock@19",
+        "Identifier 5-6 < SvelteIfBlock@0",
+        "Identifier 56-57 < SvelteAwaitBlock@48",
+        "Identifier 65-66 < SvelteAwaitThenBlock@58",
+        "Identifier 75-76 < SvelteAwaitCatchBlock@67",
+        "Identifier 93-94 < SvelteAwaitBlock@85",
+        "Program 0-108 < null",
+        "SvelteAwaitBlock 48-85 < Program@0",
+        "SvelteAwaitBlock 85-108 < Program@0",
+        "SvelteAwaitCatchBlock 67-77 < SvelteAwaitBlock@48",
+        "SvelteAwaitPendingBlock 48-58 < SvelteAwaitBlock@48",
+        "SvelteAwaitThenBlock 58-67 < SvelteAwaitBlock@48",
+        "SvelteAwaitThenBlock 85-100 < SvelteAwaitBlock@85",
+        "SvelteEachBlock 19-48 < Program@0",
+        "SvelteElseBlock 34-34 < SvelteEachBlock@19",
+        "SvelteElseBlock 7-14 < SvelteIfBlock@0",
+        "SvelteIfBlock 0-19 < Program@0",
+      ],
+      [
+        ["x", []],
+        ["v", []],
+        ["e", []],
+      ],
+    ],
+    [
+      "names and parameters of snippets, and the two functions of a binding",
+      "<script>let v = 1;</script>{#snippet row(a, {b}, ...c)}{a}{b}{c}{/snippet}{#snippet none()}n{/snippet}{@render row(1, {b: 2})}<input bind:value={() => v, (x) => (v = x)} />",
+      [
+        "ArrowFunctionExpression 145-152 < SvelteFunctionBindingsExpression@145",
+        "ArrowFunctionExpression 154-168 < SvelteFunctionBindingsExpression@145",
+        "CallExpression 111-125 < SvelteRenderTag@102",
+        "Identifier 37-40 < SvelteSnippetBlock@27",
+        "Identifier 41-42 < SvelteSnippetBlock@27",
+        "Identifier 56-57 < SvelteMustacheTag@55",
+        "Identifier 59-60 < SvelteMustacheTag@58",
+        "Identifier 62-63 < SvelteMustacheTag@61",
+        "Identifier 84-88 < SvelteSnippetBlock@74",
+        "ObjectPattern 44-47 < SvelteSnippetBlock@27",
+        "Program 0-172 < null",
+        "RestElement 49-53 < SvelteSnippetBlock@27",
+        "SvelteDirective 133-169 < SvelteStartTag@126",
+        "SvelteDirectiveKey 133-143 < SvelteDirective@133",
+        "SvelteElement 126-172 < Program@0",
+        "SvelteEndTag 18-27 < SvelteScriptElement@0",
+        "SvelteFunctionBindingsExpression 145-168 < SvelteDirective@133",
+        "SvelteMustacheTag 55-58 < SvelteSnippetBlock@27",
+        "SvelteMustacheTag 58-61 < SvelteSnippetBlock@27",
+        "SvelteMustacheTag 61-64 < SvelteSnippetBlock@27",
+        "SvelteName 1-7 < SvelteScriptElement@0",
+        "SvelteName 127-132 < SvelteElement@126",
+        "SvelteName 138-143 < SvelteDirectiveKey@133",
+        "SvelteRenderTag 102-126 < Program@0",
+        "SvelteScriptElement 0-27 < Program@0",
+        "SvelteSnippetBlock 27-74 < Program@0",
+        "SvelteSnippetBlock 74-102 < Program@0",
+        "SvelteStartTag 0-8 < SvelteScriptElement@0",
+        "SvelteStartTag 126-172 < SvelteElement@126",
+        "SvelteText 91-92 < SvelteSnippetBlock@74",
+        "VariableDeclaration 8-18 < SvelteScriptElement@0",
+      ],
+      [
+        ["row", ["SvelteRenderTag@102"]],
+        ["none", []],
+        ["x", ["SvelteFunctionBindingsExpression@145"]],
+        ["a", ["SvelteMustacheTag@55"]],
+        ["b", ["SvelteMustacheTag@58"]],
+        ["c", ["SvelteMustacheTag@61"]],
+      ],
+    ],
+    [
+      "generics of a script in TypeScript",
+      '<script lang="ts" generics="T extends string, U = number">let a: T;</script>{a}',
+      [
+        "Identifier 77-78 < SvelteMustacheTag@76",
+        "Program 0-79 < null",
+        "SvelteAttribute 8-17 < SvelteStartTag@0",
+        "SvelteEndTag 67-76 < SvelteScriptElement@0",
+        "SvelteGenericsDirective 18-57 < SvelteStartTag@0",
+        "SvelteLiteral 14-16 < SvelteAttribute@8",
+        "SvelteMustacheTag 76-79 < Program@0",
+        "SvelteName 1-7 < SvelteScriptElement@0",
+        "SvelteName 18-26 < SvelteGenericsDirective@18",
+        "SvelteName 8-12 < SvelteAttribute@8",
+        "SvelteScriptElement 0-76 < Program@0",
+        "SvelteStartTag 0-58 < SvelteScriptElement@0",
+        "TSTypeParameter 28-44 < SvelteGenericsDirective@18",
+        "TSTypeParameter 46-56 < SvelteGenericsDirective@18",
+        "VariableDeclaration 58-67 < SvelteScriptElement@0",
+      ],
+      [
+        ["T", ["SvelteScriptElement@0"]],
+        ["U", []],
+      ],
+    ],
+    [
+      // typescript-eslint's parser throws at `out` on the type parameter of a function.
+      "generics that typescript-eslint's parser does not take for those of a function, as an attribute",
+      '<script lang="ts" generics="out T, U">let a: T;</script>{a}',
+      [
+        "Identifier 57-58 < SvelteMustacheTag@56",
+        "Program 0-59 < null",
+        "SvelteAttribute 18-37 < SvelteStartTag@0",
+        "SvelteAttribute 8-17 < SvelteStartTag@0",
+        "SvelteEndTag 47-56 < SvelteScriptElement@0",
+        "SvelteLiteral 14-16 < SvelteAttribute@8",
+        "SvelteLiteral 28-36 < SvelteAttribute@18",
+        "SvelteMustacheTag 56-59 < Program@0",
+        "SvelteName 1-7 < SvelteScriptElement@0",
+        "SvelteName 18-26 < SvelteAttribute@18",
+        "SvelteName 8-12 < SvelteAttribute@8",
+        "SvelteScriptElement 0-56 < Program@0",
+        "SvelteStartTag 0-38 < SvelteScriptElement@0",
+        "VariableDeclaration 38-47 < SvelteScriptElement@0",
+      ],
+      [],
+    ],
+    [
+      "the two functions of a binding behind comments, which hold no parenthesis",
+      "<input bind:value={/* ( */ get, set} /><input bind:value={/* a */ // b\n x, y} />",
+      [
+        "Identifier 27-30 < SvelteFunctionBindingsExpression@27",
+        "Identifier 32-35 < SvelteFunctionBindingsExpression@27",
+        "Identifier 72-73 < SvelteFunctionBindingsExpression@72",
+        "Identifier 75-76 < SvelteFunctionBindingsExpression@72",
+        "Program 0-80 < null",
+        "SvelteDirective 46-77 < SvelteStartTag@39",
+        "SvelteDirective 7-36 < SvelteStartTag@0",
+        "SvelteDirectiveKey 46-56 < SvelteDirective@46",
+        "SvelteDirectiveKey 7-17 < SvelteDirective@7",
+        "SvelteElement 0-39 < Program@0",
+        "SvelteElement 39-80 < Program@0",
+        "SvelteFunctionBindingsExpression 27-35 < SvelteDirective@7",
+        "SvelteFunctionBindingsExpression 72-76 < SvelteDirective@46",
+        "SvelteName 1-6 < SvelteElement@0",
+        "SvelteName 12-17 < SvelteDirectiveKey@7",
+        "SvelteName 40-45 < SvelteElement@39",
+        "SvelteName 51-56 < SvelteDirectiveKey@46",
+        "SvelteStartTag 0-39 < SvelteElement@0",
+        "SvelteStartTag 39-80 < SvelteElement@39",
+      ],
+      [],
+    ],
+    [
+      // The last `{` before it is in the comment, and a line comment only ends at a line feed: no two functions.
+      "the value of a binding that is no two functions as a sequence, behind a brace in a comment or a line comment that ends at a carriage return",
+      "<input bind:value={/* { */ get, set} /><input bind:value={// (\r get, set} />",
+      [
+        "Program 0-76 < null",
+        "SequenceExpression 27-35 < SvelteDirective@7",
+        "SequenceExpression 64-72 < SvelteDirective@46",
+        "SvelteDirective 46-73 < SvelteStartTag@39",
+        "SvelteDirective 7-36 < SvelteStartTag@0",
+        "SvelteDirectiveKey 46-56 < SvelteDirective@46",
+        "SvelteDirectiveKey 7-17 < SvelteDirective@7",
+        "SvelteElement 0-39 < Program@0",
+        "SvelteElement 39-76 < Program@0",
+        "SvelteName 1-6 < SvelteElement@0",
+        "SvelteName 12-17 < SvelteDirectiveKey@7",
+        "SvelteName 40-45 < SvelteElement@39",
+        "SvelteName 51-56 < SvelteDirectiveKey@46",
+        "SvelteStartTag 0-39 < SvelteElement@0",
+        "SvelteStartTag 39-76 < SvelteElement@39",
+      ],
+      [],
+    ],
+    [
+      // Svelte decodes the references of a text first. An `{#await}` keeps its texts.
+      "blocks without the texts at either end that are white space once decoded",
+      "{#if a}&#32;{:else}&nbsp;{/if}{#each xs as x}&#10;{:else}&Tab;{/each}{#key k}&#x20;x&nbsp{/key}{#await p}&nbsp;{/await}",
+      [
+        "Identifier 103-104 < SvelteAwaitBlock@95",
+        "Identifier 37-39 < SvelteEachBlock@30",
+        "Identifier 43-44 < SvelteEachBlock@30",
+        "Identifier 5-6 < SvelteIfBlock@0",
+        "Identifier 75-76 < SvelteKeyBlock@69",
+        "Program 0-119 < null",
+        "SvelteAwaitBlock 95-119 < Program@0",
+        "SvelteAwaitPendingBlock 95-111 < SvelteAwaitBlock@95",
+        "SvelteEachBlock 30-69 < Program@0",
+        "SvelteElseBlock 12-25 < SvelteIfBlock@0",
+        "SvelteElseBlock 50-62 < SvelteEachBlock@30",
+        "SvelteIfBlock 0-30 < Program@0",
+        "SvelteKeyBlock 69-95 < Program@0",
+        "SvelteText 105-111 < SvelteAwaitPendingBlock@95",
+        "SvelteText 77-89 < SvelteKeyBlock@69",
+      ],
+      [["x", []]],
+    ],
+  ])(
+    "see the component as svelte-eslint-parser has it: %s",
+    async (_, text, shape, references) => {
+      const files = probing(text);
+      if (text.includes('lang="ts"')) {
+        Object.assign(files, typescriptParser, {
+          "eslint.config.mjs": files["eslint.config.mjs"]
+            .replace(
+              'import parser from "svelte-eslint-parser";',
+              '$&\nimport * as ts from "@typescript-eslint/parser";',
+            )
+            .replace("languageOptions: { parser }", "languageOptions: { parser, parserOptions: { parser: ts } }"),
+        });
+      }
+      const result = await lint(files, ["-f", "json"]);
+      const { nodes, bindings } = probed(result.raw);
+      expect(nodes).toEqual(shape);
+      expect(bindings.map(([name, , , refs]) => [name, refs])).toEqual(references);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "give the rules here a sequence of the markup as one expression, unless it is the two functions of a binding",
+    async () => {
+      const text =
+        "<input bind:value={/* { */ get, set} /><input bind:value={// (\r get, set} /><input bind:value={get, set} />{a, b}";
+      const result = await lint(svelteRules(text, { "no-sequences": "error" }), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 1:31 no-sequences Unexpected use of comma operator.
+        a.svelte: 2:5 no-sequences Unexpected use of comma operator.
+        a.svelte: 2:47 no-sequences Unexpected use of comma operator."
+      `);
+    },
+    timeout,
+  );
+
+  // The references of each scope, and what each resolves to, as svelte-eslint-parser 1.9.0's scope manager has them: `bind:`
+  // reads and writes, `$:` writes what it declares. The write of the exported prop is no reference of a scope.
+  test(
+    "have the references of svelte-eslint-parser's scopes",
+    async () => {
+      const text = "<script>export let a; let b = 1; $: c = a + b;</script><input bind:value={b} />{c}";
+      const result = await lint(probing(text), ["-f", "json"]);
+      expect(probed(result.raw).references).toMatchInlineSnapshot(`
+        [
+          "a 40-41 r -> a@19-20",
+          "b 26-27 w -> b@26-27",
+          "b 44-45 r -> b@26-27",
+          "b 74-75 rw -> b@26-27",
+          "c 36-37 w -> c@36-37",
+          "c 80-81 r -> c@36-37",
+        ]
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "see what of the component each scope of a block stands for, where the blocks declare the same name",
+    async () => {
+      const text = [
+        "<script>let value = 0, items = [], p;</script>",
+        "{#each items as value}{#each value as value}{value}{/each}{/each}",
+        "{#await p then value}{value}{:catch value}{value}{/await}",
+        "<C let:value><i>{value}</i></C>",
+        "{#snippet row(value)}{value}{/snippet}{@render row(value)}",
+        "",
+      ].join("\n");
+      const result = await lint(probing(text), ["-f", "json"]);
+      expect(probed(result.raw).bindings).toMatchInlineSnapshot(`
+        [
+          [
+            "row",
+            "Program@0",
+            "SvelteSnippetBlock@203",
+            [
+              "SvelteRenderTag@241",
+            ],
+          ],
+          [
+            "value",
+            "SvelteEachBlock@47",
+            "SvelteEachBlock@47",
+            [
+              "SvelteEachBlock@69",
+            ],
+          ],
+          [
+            "value",
+            "SvelteEachBlock@69",
+            "SvelteEachBlock@69",
+            [
+              "SvelteMustacheTag@91",
+            ],
+          ],
+          [
+            "value",
+            "SvelteAwaitThenBlock@113",
+            "SvelteAwaitThenBlock@113",
+            [
+              "SvelteMustacheTag@134",
+            ],
+          ],
+          [
+            "value",
+            "SvelteAwaitCatchBlock@141",
+            "SvelteAwaitCatchBlock@141",
+            [
+              "SvelteMustacheTag@155",
+            ],
+          ],
+          [
+            "value",
+            "SvelteElement@171",
+            "SvelteElement@171",
+            [
+              "SvelteMustacheTag@187",
+            ],
+          ],
+          [
+            "value",
+            "SvelteSnippetBlock@203",
+            "SvelteSnippetBlock@203",
+            [
+              "SvelteMustacheTag@224",
+            ],
+          ],
+        ]
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+});
+
+// Each rule on a component that it reports something in, and something it leaves alone, as ESLint reports it there.
+describe.concurrent("the syntax rules of eslint-plugin-svelte here", () => {
+  test.each([
+    [
+      "no-dupe-else-if-blocks",
+      "<script>let a, b;</script>\n{#if a || b}x{:else if b}y{:else if a && b}z{/if}\n{#if a}x{:else if b}y{/if}\n",
+      "a.svelte: 2:24 svelte/no-dupe-else-if-blocks This branch can never execute. Its condition is a duplicate or covered by previous conditions in the `{#if}` / `{:else if}` chain.\na.svelte: 2:42 svelte/no-dupe-else-if-blocks This branch can never execute. Its condition is a duplicate or covered by previous conditions in the `{#if}` / `{:else if}` chain.",
+    ],
+    [
+      "no-dupe-on-directives",
+      "<script>let a, b;</script>\n<button on:click={a} on:click={ a } on:click={b} on:focus={a}>x</button>\n",
+      "a.svelte: 2:9 svelte/no-dupe-on-directives This `on:click` directive is the same and duplicate directives in L2.\na.svelte: 2:22 svelte/no-dupe-on-directives This `on:click` directive is the same and duplicate directives in L2.",
+    ],
+    // In the value of a `style` attribute, as eslint-plugin-svelte's safe parser of CSS reads it: a mustache between
+    // declarations stands for the strings it can be, an at-rule or a mustache in a comment hides the whole value.
+    [
+      "no-dupe-style-properties",
+      '<div style="color: red; {x ? \'color: blue\' : \'margin: 0\'}; color: {c}"></div>\n<div style="color: red background: blue; background: x"></div>\n<div style="*colör: red; *colör: blue"></div>\n<div style:color="red" style="color: blue; /* color: x */"></div>\n<div style="color: red; @media x; color: blue"></div>\n<div style="color: red; /* {c} */ color: blue"></div>\n<div style="color: red; {x ? \'color: blue\' : \'color: green\'}"></div>\n<div style="{x ? \'color: blue\' : \'color: green\'}"></div>\n',
+      "a.svelte: 1:13 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 1:31 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 1:60 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 2:24 svelte/no-dupe-style-properties Duplicate property 'background'.\na.svelte: 2:42 svelte/no-dupe-style-properties Duplicate property 'background'.\na.svelte: 3:13 svelte/no-dupe-style-properties Duplicate property 'colör'.\na.svelte: 3:26 svelte/no-dupe-style-properties Duplicate property 'colör'.\na.svelte: 4:12 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 4:31 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 7:13 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 7:31 svelte/no-dupe-style-properties Duplicate property 'color'.\na.svelte: 7:47 svelte/no-dupe-style-properties Duplicate property 'color'.",
+    ],
+    [
+      "no-dupe-use-directives",
+      "<script>let a;</script>\n<div use:act use:act={a} use:act|x use:act></div>\n",
+      "a.svelte: 2:6 svelte/no-dupe-use-directives This `use:act` directive is the same and duplicate directives in L2.\na.svelte: 2:36 svelte/no-dupe-use-directives This `use:act` directive is the same and duplicate directives in L2.",
+    ],
+    [
+      "no-inspect",
+      "<script>\n  let n = $state(0);\n  $inspect(n);\n  const o = { $inspect, inspect: 1 };\n</script>\n<A {$inspect} />\n",
+      "a.svelte: 3:3 svelte/no-inspect Do not use $inspect directive\na.svelte: 4:15 svelte/no-inspect Do not use $inspect directive\na.svelte: 4:15 svelte/no-inspect Do not use $inspect directive\na.svelte: 6:5 svelte/no-inspect Do not use $inspect directive\na.svelte: 6:5 svelte/no-inspect Do not use $inspect directive",
+    ],
+    [
+      "no-object-in-text-mustaches",
+      '<p>{{ a: 1 }} {[1]} {() => 1} {class {}} {x}</p>\n<A b={{ c: 1 }} d="e{{ f: 1 }}" />\n',
+      "a.svelte: 1:4 svelte/no-object-in-text-mustaches Unexpected object in text mustache interpolation.\na.svelte: 1:15 svelte/no-object-in-text-mustaches Unexpected array in text mustache interpolation.\na.svelte: 1:21 svelte/no-object-in-text-mustaches Unexpected function in text mustache interpolation.\na.svelte: 1:31 svelte/no-object-in-text-mustaches Unexpected class in text mustache interpolation.\na.svelte: 2:21 svelte/no-object-in-text-mustaches Unexpected object in text mustache interpolation.",
+    ],
+    [
+      "no-reactive-literals",
+      "<svelte:options runes={false} />\n<script>\n  $: a = 1;\n  $: b = [c];\n</script>\n",
+      "a.svelte: 3:3 svelte/no-reactive-literals Do not assign literal values inside reactive statements unless absolutely necessary. [1 suggestion]",
+    ],
+    [
+      "no-shorthand-style-property-overrides",
+      '<div style="margin-top: 1px; margin: 0; -webkit-margin-top: 1px; -webkit-margin: 0"></div>\n<div style="padding: 0; padding-top: 1px"></div>\n<div style="color: red; {`margin-top: ${a}`}; margin: 0; {\'border-top-color: red; border: 0\'}"></div>\n<div style:margin-left="1px" style:margin="0"></div>\n<div style="font-size: 1px; font-size: 2px font: x"></div>\n',
+      "a.svelte: 1:30 svelte/no-shorthand-style-property-overrides Unexpected shorthand 'margin' after 'margin-top'.\na.svelte: 1:66 svelte/no-shorthand-style-property-overrides Unexpected shorthand '-webkit-margin' after '-webkit-margin-top'.\na.svelte: 3:47 svelte/no-shorthand-style-property-overrides Unexpected shorthand 'margin' after 'margin-top'.\na.svelte: 4:36 svelte/no-shorthand-style-property-overrides Unexpected shorthand 'margin' after 'margin-left'.\na.svelte: 5:44 svelte/no-shorthand-style-property-overrides Unexpected shorthand 'font' after 'font-size'.",
+    ],
+    [
+      "no-svelte-internal",
+      "<script>\n  import { noop } from 'svelte/internal';\n  import { onMount } from 'svelte';\n  export * from 'svelte/internal/client';\n</script>\n",
+      "a.svelte: 2:3 svelte/no-svelte-internal Using svelte/internal is prohibited. This will be removed in Svelte 6.\na.svelte: 4:3 svelte/no-svelte-internal Using svelte/internal is prohibited. This will be removed in Svelte 6.",
+    ],
+    [
+      "no-unknown-style-directive-property",
+      '<div style:colour="red" style:color="red" style:--gap="1px" style:-webkit-x="1"></div>\n',
+      "a.svelte: 1:12 svelte/no-unknown-style-directive-property Unexpected unknown style directive property 'colour'.",
+    ],
+    [
+      "no-useless-children-snippet",
+      "<Card>\n  {#snippet children()}x{/snippet}\n</Card>\n<List>\n  {#snippet children(item)}{item}{/snippet}\n</List>\n{#snippet header()}x{/snippet}\n<Box>{#snippet children(/* none */)}x{/snippet}</Box>\n",
+      "a.svelte: 2:3 svelte/no-useless-children-snippet Found an unnecessary children snippet.\na.svelte: 8:6 svelte/no-useless-children-snippet Found an unnecessary children snippet.",
+    ],
+    [
+      "no-useless-mustaches",
+      "<p>{'a<b>'} {`c`} {'d\\n'} {e}</p>\n<img alt={'f'} title=\"g{'h'}\" />\n",
+      'a.svelte: 1:4 svelte/no-useless-mustaches Unexpected mustache interpolation with a string literal value. [fix 3,11 "a&lt;b&gt;"]\na.svelte: 1:13 svelte/no-useless-mustaches Unexpected mustache interpolation with a string literal value. [fix 12,17 "c"]\na.svelte: 1:19 svelte/no-useless-mustaches Unexpected mustache interpolation with a string literal value.\na.svelte: 2:10 svelte/no-useless-mustaches Unexpected mustache interpolation with a string literal value. [fix 43,48 "\\"f\\""]\na.svelte: 2:24 svelte/no-useless-mustaches Unexpected mustache interpolation with a string literal value. [fix 57,62 "h"]',
+    ],
+    [
+      "require-each-key",
+      "{#each items as item}{/each}\n{#each items as item (item.id)}{/each}\n{#each { length: 3 }}{/each}\n",
+      "a.svelte: 1:1 svelte/require-each-key Each block should have a key",
+    ],
+  ])(
+    "svelte/%s",
+    async (rule, text, expected) => {
+      const result = await lint(svelteRules(text, { [`svelte/${rule}`]: "error" }), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // The safe parser makes a declaration of what follows each word before another `:`, one after the other.
+  test(
+    "svelte/no-dupe-style-properties reads a value of 100,000 declarations without a `;` between them",
+    async () => {
+      const declarations = Array.from({ length: 100_000 }, (_, i) => `p${i}:v`).join(" ");
+      const text = `<div style="${declarations} p7:v"></div>\n`;
+      const result = await lint(svelteRules(text, { "svelte/no-dupe-style-properties": "error" }), ["-f", "json"]);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 1:48 svelte/no-dupe-style-properties Duplicate property 'p7'.\n" +
+          `a.svelte: 1:${13 + declarations.length + 1} svelte/no-dupe-style-properties Duplicate property 'p7'.`,
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // The parser makes `a || b || c` and `a.b.c` without recursion, and declares any number of constants that name each other.
+  // Each input is deep enough to overflow the stack of a debug build in a rule that recurses on it.
+  const constants = (count: number, last: string) =>
+    Array.from({ length: count }, (_, i) => `const v${i + 1} = ${i ? `v${i}` : last};`).join("\n");
+  test.each([
+    [
+      "no-dupe-else-if-blocks",
+      `<script>let a, b;</script>\n{#if ${repeated("a || ", 100_000)}b}x{:else if b}y{/if}\n`,
+      `a.svelte: 2:${5 + 500_000 + 1 + 13} svelte/no-dupe-else-if-blocks This branch can never execute. Its condition is a duplicate or covered by previous conditions in the \`{#if}\` / \`{:else if}\` chain.`,
+    ],
+    [
+      "no-immutable-reactive-statements",
+      `<script>\n  let x = {};\n  $: y = x${repeated(".a", 40_000)};\n</script>\n`,
+      "a.svelte: 3:10 svelte/no-immutable-reactive-statements This statement is not reactive because all variables referenced in the reactive statement are immutable.",
+    ],
+    [
+      "no-not-function-handler",
+      `<script>\n${constants(50_000, "{}")}\n</script>\n<button on:click={v50000}>x</button>\n`,
+      "a.svelte: 50003:19 svelte/no-not-function-handler Unexpected object in event handler.",
+    ],
+  ])(
+    "svelte/%s on deeply nested code",
+    async (rule, text, expected) => {
+      const result = await lint(svelteRules(text, { [`svelte/${rule}`]: "error" }), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "run under what eslint-plugin-svelte finds of runes, Svelte and SvelteKit",
+    async () => {
+      const page = "<script>\n  let { data, user } = $props();\n  $: a = 1;\n  $inspect(data);\n</script>\n";
+      const module = '<script context="module">\n  export function load() {}\n</script>\n';
+      const rules = Object.fromEntries(
+        [
+          "no-reactive-literals",
+          "no-inspect",
+          "valid-prop-names-in-kit-pages",
+          "no-export-load-in-svelte-module-in-kit-pages",
+        ].map(it => [`svelte/${it}`, "error"]),
+      );
+      const files = {
+        ...svelteRules(page, rules),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        // What svelte-eslint-parser reads of it without running it.
+        "svelte.config.js":
+          "const files = { routes: 'app/pages' };\nexport default { kit: { files }, compilerOptions: { runes: false } };\n",
+        "app/pages/+page.svelte": page,
+        "app/pages/+layout.svelte": module,
+        "src/routes/+page.svelte": page,
+      };
+      delete files["a.svelte"];
+      const result = await lint(files, ["-f", "json"], []);
+      // Only in the routes of the configuration, and without runes there.
+      const literal =
+        "svelte/no-reactive-literals Do not assign literal values inside reactive statements unless absolutely necessary.";
+      expect(summary(result.raw)).toBe(
+        [
+          "+layout.svelte: 2:19 svelte/no-export-load-in-svelte-module-in-kit-pages disallow exporting load functions in `*.svelte` module in SvelteKit page components.",
+          "+page.svelte: 2:15 svelte/valid-prop-names-in-kit-pages disallow invalid props in SvelteKit route components.",
+          `+page.svelte: 3:3 ${literal} [1 suggestion]`,
+          `+page.svelte: 3:3 ${literal} [1 suggestion]`,
+        ].join("\n"),
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "svelte/no-reactive-functions throws as it does under ESLint 10",
+    async () => {
+      const text =
+        "<svelte:options runes={false} />\n<script>\n  $: format = (value) => value.toFixed(2);\n</script>\n";
+      const result = await lint(svelteRules(text, { "svelte/no-reactive-functions": "error" }), ["-f", "json"]);
+      expect(result.stderr).toContain(
+        'TypeError: source.isSpaceBetweenTokens is not a function\nOccurred while linting <dir>/a.svelte:3\nRule: "svelte/no-reactive-functions"',
+      );
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // svelte/no-inspect listens to every `Identifier` of ESLint's tree, and svelte-eslint-parser finds runes by them: a type
+  // parameter of `generics` is one, and an import without `as` has two.
+  const inspected = (text: string) => {
+    const rules = { "svelte/no-inspect": "error", "svelte/no-reactive-literals": "error" };
+    return {
+      ...svelteRules(text, {}),
+      ...typescriptParser,
+      "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          import * as ts from "@typescript-eslint/parser";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { parser: { ts } } },
+            plugins: { svelte },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+    };
+  };
+  test.each([
+    [
+      '<script lang="ts" generics="$inspect"></script>\n',
+      "a.svelte: 1:29 svelte/no-inspect Do not use $inspect directive",
+    ],
+    [
+      '<script lang="ts">\n  import { type $inspect } from "x";\n</script>\n',
+      "a.svelte: 2:17 svelte/no-inspect Do not use $inspect directive\na.svelte: 2:17 svelte/no-inspect Do not use $inspect directive",
+    ],
+    ['<script lang="ts" generics="$state">\n  $: a = 1;\n</script>\n', ""],
+  ])(
+    "svelte/no-inspect and svelte/no-reactive-literals on %j",
+    async (text, expected) => {
+      const result = await lint(inspected(text), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(expected);
+    },
+    timeout,
+  );
+
+  test(
+    "svelte/no-inspect reports a type parameter of generics whose name has an escape where it is written",
+    async () => {
+      const result = await lint(inspected('<script lang="ts" generics="\\u0024inspect"></script>\n'), ["-f", "json"]);
+      const [{ messages }] = JSON.parse(result.raw);
+      expect(messages.map((it: Record<string, number>) => [it.line, it.column, it.endLine, it.endColumn])).toEqual([
+        [1, 29, 1, 42],
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // svelte-eslint-parser reads `svelte.config.js` without running it, constants that are destructured too: of an object pattern
+  // it follows the first property with a name, wherever the name is that it looks for.
+  test.each([
+    ["destructured", "const { runes } = { runes: false };\nexport default { compilerOptions: { runes } };\n", false],
+    [
+      "destructured deeper",
+      "const { compilerOptions } = { compilerOptions: { runes: false } };\nexport default { compilerOptions };\n",
+      false,
+    ],
+    [
+      "destructured with a default",
+      "const { runes = false } = {};\nexport default { compilerOptions: { runes } };\n",
+      false,
+    ],
+    [
+      "destructured after another property",
+      "const { a, runes } = { a: 1, runes: false };\nexport default { compilerOptions: { runes } };\n",
+      true,
+    ],
+    ["as `0n`, which is falsy", "export default { compilerOptions: { runes: 0n } };\n", false],
+    ["as `0x0n`, which is falsy", "export default { compilerOptions: { runes: 0x0n } };\n", false],
+    ["as `1n`", "export default { compilerOptions: { runes: 1n } };\n", true],
+  ])(
+    "the runes mode of a svelte.config.js that has it %s",
+    async (_, config, runes) => {
+      const text = "<script>\n  $: x = 1;\n  $inspect(x);\n</script>\n";
+      const rules = { "svelte/no-reactive-literals": "error", "svelte/no-inspect": "error" };
+      const files = { ...svelteRules(text, rules), "svelte.config.js": config };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(
+        runes
+          ? "a.svelte: 3:3 svelte/no-inspect Do not use $inspect directive"
+          : "a.svelte: 2:3 svelte/no-reactive-literals Do not assign literal values inside reactive statements unless absolutely necessary. [1 suggestion]",
+      );
+    },
+    timeout,
+  );
+
+  test(
+    "the routes of a svelte.config.js that destructures them",
+    async () => {
+      const module = '<script context="module">\n  export function load() {}\n</script>\n';
+      const rules = { "svelte/no-export-load-in-svelte-module-in-kit-pages": "error" };
+      const files = {
+        ...svelteRules(module, rules),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "const { files } = { files: { routes: 'pages' } };\nexport default { kit: { files } };\n",
+        "pages/+page.svelte": module,
+        "src/routes/+layout.svelte": module,
+      };
+      delete files["a.svelte"];
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(
+        "+page.svelte: 2:19 svelte/no-export-load-in-svelte-module-in-kit-pages disallow exporting load functions in `*.svelte` module in SvelteKit page components.",
+      );
+    },
+    timeout,
+  );
+
+  // svelte-eslint-parser parses `svelte.config.js` with espree before the component, and what espree throws is the parsing
+  // error of the component, at its place in the configuration.
+  test.each([
+    ["export default { compilerOptions: ;\n", "1:35 2 null Parsing error: Unexpected token ;"],
+    [
+      "export default { compilerOptions: { runes: false } } satisfies Config;\n",
+      "1:54 2 null Parsing error: Unexpected token satisfies",
+    ],
+  ])(
+    "a svelte.config.js that espree cannot parse: %j",
+    async (config, expected) => {
+      const rules = { "svelte/no-inspect": "error" };
+      const files = { ...svelteRules("<script>\n  $inspect(1);\n</script>\n", rules), "svelte.config.js": config };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(places(result.raw)).toEqual([expected]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // ESLint 10.11.0 with svelte-eslint-parser 1.9.0, as somebody who is not root: what `readFileSync` throws, without a place.
+  test.skipIf(isWindows || process.getuid?.() === 0)(
+    "a svelte.config.js that cannot be read",
+    async () => {
+      const rules = { "svelte/no-inspect": "error" };
+      const files = {
+        ...svelteRules("<script>\n  $inspect(1);\n</script>\n", rules),
+        "svelte.config.js": "export default { compilerOptions: { runes: true } };\n",
+      };
+      const locked = (dir: string) => chmodSync(join(dir, "svelte.config.js"), 0);
+      const result = await lint(files, ["-f", "json", "a.svelte"], [], {}, undefined, locked);
+      expect(JSON.parse(result.stdout)[0].messages).toEqual([
+        {
+          ruleId: null,
+          fatal: true,
+          severity: 2,
+          message: "Parsing error: EACCES: permission denied, open '<dir>/svelte.config.js'",
+        },
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // `getSvelteKitContext` calls `replace` on the routes, which every rule of eslint-plugin-svelte asks for when ESLint makes it,
+  // once the component is parsed.
+  test.each([
+    ['<script context="module">\n  export function load() {}\n</script>\n', []],
+    ["<script>const =;</script>\n", ["1:15 2 null Parsing error: Unexpected token ="]],
+  ])(
+    "routes of SvelteKit that are no string make the first rule of eslint-plugin-svelte fail to load on %j",
+    async (text, parseErrors) => {
+      const rules = {
+        "no-undef": "error",
+        "svelte/no-export-load-in-svelte-module-in-kit-pages": "error",
+        "svelte/no-inspect": "error",
+      };
+      const files = {
+        ...svelteRules(text, rules),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "export default { kit: { files: { routes: 42 } } };\n",
+        "src/routes/+page.svelte": text,
+      };
+      delete files["a.svelte"];
+      const result = await lint(files, ["-f", "json", "src/routes/+page.svelte"], []);
+      if (parseErrors.length) {
+        expect(places(result.raw)).toEqual(parseErrors);
+        expect(result.exitCode).toBe(1);
+        return;
+      }
+      expect(result.stderr).toContain(
+        "Error while loading rule 'svelte/no-export-load-in-svelte-module-in-kit-pages': ((intermediate value) ?? (intermediate value))?.replace is not a function\nOccurred while linting <dir>/src/routes/+page.svelte",
+      );
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // ESLint makes the rules in the order of the configuration, and what the first that fails throws ends the run. The fake `eslint`
+  // throws what ESLint's `Linter` makes of the error. `local/boom` is off, and the comment that turns it on has ESLint run it.
+  test.each([["svelte/no-inspect", "((intermediate value) ?? (intermediate value))?.replace is not a function"]])(
+    "where the routes of SvelteKit are no string, a rule that fails to load before one that only ESLint runs is %s",
+    async (first, said) => {
+      const rules = { "svelte/no-inspect": "error", "local/boom": "off" };
+      const files = {
+        ...svelteRules('<script>/* eslint local/boom: "error" */</script>\n<p></p>\n', {}),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "export default { kit: { files: { routes: 42 } } };\n",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const boom = { create() { throw new Error("Error while loading rule 'local/boom': Local failure"); } };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, local: { rules: { boom } } },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toContain(`Error while loading rule '${first}': ${said}`);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // `local/early` runs in the host, and `svelte/late`, which is not here, in ESLint. ESLint makes all rules in the order of the
+  // configuration before it visits a node, so the first that throws as it is made fails, wherever it runs. The fake `eslint`
+  // throws what ESLint's `Linter` makes of the error.
+  test.each([
+    [["local/early", "svelte/late"], "Error while loading rule 'local/early': EARLY"],
+    [["svelte/late", "local/early"], "Error while loading rule 'svelte/late': LATE"],
+  ])(
+    "of the rules %j, one that runs in the host and one that only ESLint runs, the first that fails to load fails",
+    async (order, said) => {
+      const rules = Object.fromEntries(order.map(it => [it, "error"]));
+      const files = {
+        ...svelteRules("<p></p>\n", {}),
+        ...sveltePackage(`{ late: { create() { throw new Error("Error while loading rule 'svelte/late': LATE"); } } }`),
+        "eslint.config.mjs": `
+        import parser from "svelte-eslint-parser";
+        import svelte from "eslint-plugin-svelte";
+        const early = { create() { throw new Error("EARLY"); } };
+        export default [{
+          files: ["**/*.svelte"],
+          languageOptions: { parser },
+          plugins: { svelte, local: { rules: { early } } },
+          rules: ${JSON.stringify(rules)},
+        }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toContain(said);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // A fake `eslint` that sets the rules up and calls their listeners as the `runRules` of ESLint 10 does, and says of what they
+  // throw what its `Linter` says. Its configurations have `getRuleDefinition`, so the worker traces the rules that only it runs.
+  const settingUpEslint = {
+    "node_modules/eslint/lib/config/flat-config-array.js": `
+      exports.FlatConfigArray = class extends Array {
+        constructor(configs) {
+          super();
+          this.push(...configs);
+        }
+        normalize() {}
+        getConfig() {
+          const [rules, plugins] = ["rules", "plugins"].map(key => Object.assign({}, ...Array.from(this, it => it[key])));
+          return { ...Object.assign({}, ...this), rules, plugins, getRuleDefinition(id) { const [prefix, name] = id.split("/"); return this.plugins[prefix]?.rules[name]; } };
+        }
+      };`,
+    "node_modules/eslint/index.js": `
+      "use strict";
+      exports.Linter = class {
+        verify(text, configs, { filename, ruleFilter }) {
+          const config = configs.getConfig(filename);
+          const program = { type: "Program", range: [0, text.length], loc: { start: { line: 1, column: 0 } } };
+          try {
+            const listeners = [];
+            for (const [ruleId, setting] of Object.entries(config.rules)) {
+              const [severity] = [setting].flat();
+              if (severity === "off" || severity === 0 || !ruleFilter({ ruleId, severity: 2 })) continue;
+              let made;
+              try {
+                made = config.getRuleDefinition(ruleId).create({ id: ruleId, report() {} });
+              } catch (ex) {
+                ex.message = \`Error while loading rule '\${ruleId}': \${ex.message}\`;
+                throw ex;
+              }
+              if (made == null) throw new Error(\`The create() function for rule '\${ruleId}' did not return an object.\`);
+              for (const key of Object.keys(made)) listeners.push([ruleId, made[key]]);
+            }
+            for (const [ruleId, listener] of listeners) {
+              try {
+                listener(program);
+              } catch (error) {
+                Object.assign(error, { ruleId, currentNode: program });
+                throw error;
+              }
+            }
+          } catch (err) {
+            err.message += \`\\nOccurred while linting \${filename}\`;
+            if (err.currentNode) err.message += \`:\${err.currentNode.loc.start.line}\`;
+            if (err.ruleId) err.message += \`\\nRule: "\${err.ruleId}"\`;
+            throw err;
+          }
+          return [];
+        }
+        getSuppressedMessages() {
+          return [];
+        }
+      };`,
+  };
+
+  // `local/early` runs in the host and throws in `create`; `svelte/late`, which is not here, in ESLint. ESLint makes all rules
+  // before it calls a listener, so what a listener of `svelte/late` throws comes after `local/early` in either order, also where
+  // its message looks like one of a rule that failed to load. Where `svelte/late` fails as ESLint sets it up, without saying
+  // that it failed to load, it fails first if it comes first. What is expected is what ESLint 10.11.0 says with the same rules.
+  test.each([
+    ["has a listener whose error says it failed to load", "listener", "early", "local/early"],
+    ["has a listener whose error says it failed to load", "listener", "late", "local/early"],
+    ["throws a string in create", "string", "early", "local/early"],
+    ["throws a string in create", "string", "late", "svelte/late"],
+    ["has a listener that throws as ESLint reads it", "getter", "early", "local/early"],
+    ["has a listener that throws as ESLint reads it", "getter", "late", "svelte/late"],
+  ])(
+    "where the rule that only ESLint runs %s, of it and one that runs in the host the first to fail as it is set up fails (%s, %s first)",
+    async (_, kind, first, fails) => {
+      const late = {
+        listener: `create() { return { Program() { throw new Error("Error while loading rule 'svelte/late': LATE"); } }; }`,
+        string: `create() { throw "late string"; }`,
+        getter: `create() { return { get Program() { throw new Error("getter failure"); } }; }`,
+      }[kind];
+      const said = {
+        "local/early": "Error while loading rule 'local/early': EARLY",
+        "svelte/late":
+          kind === "string" ? "Cannot create property 'message' on string 'late string'" : "getter failure",
+      }[fails];
+      const order = first === "early" ? ["local/early", "svelte/late"] : ["svelte/late", "local/early"];
+      const files = {
+        ...svelteRules("<p></p>\n", {}),
+        ...sveltePackage(`{ late: { ${late} } }`),
+        ...settingUpEslint,
+        "eslint.config.mjs": `
+        import parser from "svelte-eslint-parser";
+        import svelte from "eslint-plugin-svelte";
+        const early = { create() { throw new Error("EARLY"); } };
+        export default [{
+          files: ["**/*.svelte"],
+          languageOptions: { parser },
+          plugins: { svelte, local: { rules: { early } } },
+          rules: ${JSON.stringify(Object.fromEntries(order.map(it => [it, "error"])))},
+        }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toBe(`error: ${said}\nOccurred while linting <dir>/a.svelte`);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // `local/boom` runs here, in the host, and throws as it is made.
+  test.each([
+    [["local/boom", "svelte/no-inspect"], "local/boom", "Local failure"],
+    [
+      ["svelte/no-inspect", "local/boom"],
+      "svelte/no-inspect",
+      "((intermediate value) ?? (intermediate value))?.replace is not a function",
+    ],
+  ])(
+    "where the routes of SvelteKit are no string, of the rules %j the first that fails to load is %s",
+    async (order, first, said) => {
+      const rules = Object.fromEntries(order.map(it => [it, "error"]));
+      const files = {
+        ...svelteRules("<p></p>\n", {}),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "export default { kit: { files: { routes: 42 } } };\n",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const boom = { create() { throw new Error("Local failure"); } };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, local: { rules: { boom } } },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toContain(`Error while loading rule '${first}': ${said}`);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // A rule before it that fails as it is set up fails first, also where what it throws does not say that it failed to load.
+  test.each([
+    ["returns nothing", "create() {}", "The create() function for rule 'local/empty' did not return an object."],
+    [
+      "returns null",
+      "create() { return null; }",
+      "The create() function for rule 'local/empty' did not return an object.",
+    ],
+    [
+      "throws a string",
+      'create() { throw "local string"; }',
+      "Cannot create property 'message' on string 'local string'",
+    ],
+    [
+      "has a listener that throws as it is read",
+      'create() { return { get Program() { throw new Error("getter failure"); } }; }',
+      "getter failure",
+    ],
+  ])(
+    "where the routes of SvelteKit are no string, a rule before the one that fails to load that %s fails first",
+    async (_, create, said) => {
+      const files = {
+        ...svelteRules("<p></p>\n", {}),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "export default { kit: { files: { routes: 42 } } };\n",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const empty = { ${create} };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, local: { rules: { empty } } },
+            rules: { "local/empty": "error", "svelte/no-inspect": "error" },
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toContain(`error: ${said}\nOccurred while linting <dir>/a.svelte`);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // `local/touch` runs in the host. ESLint makes the rules before the one that fails to load, and calls no listener.
+  test.each([
+    [["local/touch", "svelte/no-inspect"], "create\n"],
+    [["svelte/no-inspect", "local/touch"], ""],
+  ])(
+    "where the routes of SvelteKit are no string, of the rules %j only those before the one that fails to load are made",
+    async (order, events) => {
+      const rules = Object.fromEntries(order.map(it => [it, "error"]));
+      const files = {
+        ...svelteRules("<p></p>\n", {}),
+        "package.json": JSON.stringify({ name: "app", devDependencies: { "@sveltejs/kit": "^2.5.0" } }),
+        "svelte.config.js": "export default { kit: { files: { routes: 42 } } };\n",
+        "events.txt": "",
+        "eslint.config.mjs": `
+          import { appendFileSync } from "node:fs";
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const events = new URL("./events.txt", import.meta.url);
+          const touch = {
+            create() {
+              appendFileSync(events, "create\\n");
+              return { Program() { appendFileSync(events, "visit\\n"); } };
+            },
+          };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, local: { rules: { touch } } },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], ["events.txt"]);
+      expect(result.files["events.txt"]).toBe(events);
+      expect(result.stderr).toContain(
+        "Error while loading rule 'svelte/no-inspect': ((intermediate value) ?? (intermediate value))?.replace is not a function",
+      );
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // A `svelte/compiler` that warns about each `<img` without an `alt` and each `WARN`, and fails on `FAIL`, and a `typescript`
+  // that leaves the code as it is, with a source map of that. Each compiles is a line of `compiled.txt`.
+  const fakeCompiler = {
+    "node_modules/svelte/package.json": JSON.stringify({
+      name: "svelte",
+      version: "5.57.2",
+      exports: { "./compiler": "./compiler.js", "./package.json": "./package.json" },
+    }),
+    "node_modules/svelte/compiler.js": `
+      const { appendFileSync } = require("node:fs");
+      const loc = (code, at) => {
+        const before = code.slice(0, at);
+        return { line: before.split("\\n").length, column: at - before.lastIndexOf("\\n") - 1, character: at };
+      };
+      exports.VERSION = "5.57.2";
+      exports.compile = (code, options) => {
+        appendFileSync("compiled.txt", JSON.stringify(options) + "\\n");
+        if (code.includes("FAIL")) throw Object.assign(new Error("Failed."), { code: "js_parse_error" });
+        const warnings = [];
+        for (const [pattern, code_] of [[/<img(?![^>]*alt)[^>]*>/g, "a11y_missing_attribute"], [/WARN/g, "state_referenced_locally"]])
+          for (const it of code.matchAll(pattern))
+            warnings.push({ code: code_, start: loc(code, it.index), end: loc(code, it.index + it[0].length) });
+        return { warnings };
+      };`,
+    "node_modules/typescript/package.json": JSON.stringify({ name: "typescript", version: "6.0.3", main: "index.js" }),
+    "node_modules/typescript/index.js": `
+      exports.ScriptTarget = { ESNext: 99 };
+      exports.ModuleKind = { ESNext: 99 };
+      exports.ImportsNotUsedAsValues = { Preserve: 1 };
+      exports.transpileModule = code => ({
+        outputText: code,
+        sourceMapText: JSON.stringify({ mappings: code.split("\\n").map((_, i) => (i ? "AACA" : "AAAA")).join(";") }),
+      });`,
+  };
+
+  const ignoring = (text: string) => ({
+    ...svelteRules(text, {}),
+    ...typescriptParser,
+    ...fakeCompiler,
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      import svelte from "eslint-plugin-svelte";
+      import * as ts from "@typescript-eslint/parser";
+      export default [{
+        files: ["**/*.svelte"],
+        languageOptions: { parser, parserOptions: { parser: ts } },
+        plugins: { svelte },
+        rules: { "svelte/no-unused-svelte-ignore": "error" },
+      }];`,
+  });
+
+  // The compiler warns about the transformed script, which maps back. A comment before an element or a block is about what is
+  // in it; a style sheet that no preprocessor of the project reads is not compiled, so its comments count as used.
+  test(
+    "svelte/no-unused-svelte-ignore asks the project's compiler and reports the comments that ignore nothing it warns about",
+    async () => {
+      const text = [
+        '<script lang="ts">',
+        "  // svelte-ignore state_referenced_locally",
+        "  const copy: number = WARN;",
+        "  // svelte-ignore non_reactive_update",
+        "  let other = 1;",
+        "</script>",
+        "<!-- svelte-ignore a11y_missing_attribute -->",
+        "<div>",
+        "  {#if copy}",
+        '    <img src="a.png" />',
+        "  {/if}",
+        "</div>",
+        "<!-- svelte-ignore a11y_autofocus (a note), a11y_missing_attribute -->",
+        '<img src="b.png" />',
+        "<!-- svelte-ignore -->",
+        "<p>{other}</p>",
+        "<!-- svelte-ignore css_unused_selector -->",
+        '<style lang="scss">',
+        "  .unused { color: red; }",
+        "</style>",
+        "",
+      ].join("\n");
+      const files = { ...ignoring(text), "b.svelte": "<p>no comment</p>\n" };
+      const result = await lint(files, ["-f", "json", "a.svelte", "b.svelte"], ["compiled.txt"]);
+      const [a, b] = JSON.parse(result.raw);
+      expect(places(JSON.stringify([a]))).toEqual([
+        "4:20-4:39 2 svelte/no-unused-svelte-ignore svelte-ignore comment is used, but not warned",
+        "13:20-13:34 2 svelte/no-unused-svelte-ignore svelte-ignore comment is used, but not warned",
+        "15:1-15:23 2 svelte/no-unused-svelte-ignore svelte-ignore comment must include the code",
+      ]);
+      expect(b.messages).toEqual([]);
+      // Only the component with a `svelte-ignore` comment is compiled.
+      expect(result.files["compiled.txt"]).toBe('{"experimental":{},"generate":false}\n');
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // A warning about the last statement of the script is about that statement, also where no `;` ends it.
+  test.each(["", ";"])(
+    "svelte/no-unused-svelte-ignore before the last statement of the script, ended with %j",
+    async end => {
+      const text = `<script>\n  let { items } = $props()\n  // svelte-ignore state_referenced_locally\n  let n = WARN${end}\n</script>\n{#each items as x (x)}<p data-n={n++}>{x}</p>{/each}\n`;
+      const result = await lint(ignoring(text), ["-f", "json", "a.svelte"], []);
+      expect(places(result.raw)).toEqual([]);
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  // The project's JavaScript runs only where the configuration has loaded eslint-plugin-svelte. Here `svelte/compiler` is next
+  // to the component, and would say so if it were loaded.
+  test(
+    "svelte/no-unused-svelte-ignore loads no compiler and reports nothing where the configuration has not loaded the plugin",
+    async () => {
+      const text = "<!-- svelte-ignore a11y_autofocus -->\n<p>x</p>\n<!-- svelte-ignore -->\n";
+      const files = {
+        ...ignoring(text),
+        "loaded.txt": "no",
+        "node_modules/svelte/compiler.js": `require("node:fs").writeFileSync("loaded.txt", "yes");\nexports.VERSION = "5.57.2";\nexports.compile = () => ({ warnings: [] });`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser } }];`,
+      };
+      const args = ["--rule", "svelte/no-unused-svelte-ignore: error", "-f", "json", "a.svelte"];
+      const result = await lint(files, args, ["loaded.txt"]);
+      expect(places(result.raw)).toEqual([]);
+      expect(result.files["loaded.txt"]).toBe("no");
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "svelte/no-unused-svelte-ignore says nothing of the codes where the compiler fails",
+    async () => {
+      const text =
+        "<script>\n  const FAIL = 1;\n</script>\n<!-- svelte-ignore a11y_autofocus -->\n<p>{FAIL}</p>\n<!-- svelte-ignore -->\n";
+      const result = await lint(ignoring(text), ["-f", "json", "a.svelte"], []);
+      expect(places(result.raw)).toEqual([
+        "6:1-6:23 2 svelte/no-unused-svelte-ignore svelte-ignore comment must include the code",
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // What throws outside of `compile` is the rule's own error, as it is under ESLint, not a compiler that warns about nothing.
+  test(
+    "svelte/no-unused-svelte-ignore ends the run where asking the compiler throws",
+    async () => {
+      const text = "<!-- svelte-ignore a11y_autofocus -->\n<p>x</p>\n";
+      const files = {
+        ...ignoring(text),
+        "node_modules/svelte/compiler.js": `Object.defineProperty(exports, "VERSION", { get() { throw new Error("The compiler is broken."); } });\nexports.compile = () => ({ warnings: [] });`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(result.stderr).toContain(
+        "Error while loading rule 'svelte/no-unused-svelte-ignore': The compiler is broken.\nOccurred while linting <dir>/a.svelte",
+      );
+      expect(result.raw).toBe("");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // `decode` of @jridgewell/sourcemap-codec takes what is no digit, and what is past the end, for 0. The map of the last line of
+  // the script ends in the middle of a number, so the warning there maps to nowhere.
+  test(
+    "svelte/no-unused-svelte-ignore reads a source map that ends in the middle of a number",
+    async () => {
+      const text =
+        '<script lang="ts">\n  // svelte-ignore state_referenced_locally\n  const copy: number = WARN;\n</script>\n';
+      const files = {
+        ...ignoring(text),
+        "node_modules/typescript/index.js": `
+          exports.ScriptTarget = { ESNext: 99 };
+          exports.ModuleKind = { ESNext: 99 };
+          exports.ImportsNotUsedAsValues = { Preserve: 1 };
+          exports.transpileModule = code => ({ outputText: code, sourceMapText: JSON.stringify({ mappings: "AAAA;AACA;g" }) });`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"], []);
+      expect(places(result.raw)).toEqual([
+        "2:20-2:44 2 svelte/no-unused-svelte-ignore svelte-ignore comment is used, but not warned",
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // For a file that is no component eslint-plugin-svelte knows no runes, so a rule that needs them does not run there.
+  test(
+    "a rule that needs runes does not run on a file that is no component",
+    async () => {
+      const files = { "a.js": "const $inspect = () => {};\n$inspect();\n" };
+      const result = await lint(files, ["--rule", "svelte/no-inspect: error", "-f", "json", "a.js"]);
+      expect(places(result.raw)).toEqual([]);
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+});
+
+// eslint-plugin-svelte has TypeScript compile the scripts to the `target` of typescript-eslint's program, else to `ESNext`.
+describe.concurrent("svelte/no-unused-svelte-ignore with the target of the program", () => {
+  // A `typescript` that reads `target`, `files` and `references` of a configuration file, and says each target it compiles to
+  // in `targets.txt`. Below ES2022 it lowers the private field into a `WeakMap`, which this `svelte/compiler` refuses, as Svelte
+  // refuses `$state` that is no field or declaration.
+  const compilers = {
+    "node_modules/svelte/package.json": JSON.stringify({
+      name: "svelte",
+      version: "5.57.2",
+      exports: { "./compiler": "./compiler.js", "./package.json": "./package.json" },
+    }),
+    "node_modules/svelte/compiler.js": `
+      exports.VERSION = "5.57.2";
+      exports.compile = code => {
+        if (code.includes("WeakMap")) throw Object.assign(new Error("Misplaced."), { code: "state_invalid_placement" });
+        return { warnings: [] };
+      };`,
+    "node_modules/typescript/package.json": JSON.stringify({ name: "typescript", version: "6.0.3", main: "index.js" }),
+    "node_modules/typescript/index.js": `
+      const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+      const path = require("node:path");
+      exports.ScriptTarget = { ES2020: 7, ESNext: 99 };
+      exports.ModuleKind = { ESNext: 99 };
+      exports.ImportsNotUsedAsValues = { Preserve: 1 };
+      exports.ScriptKind = { Deferred: 7 };
+      exports.sys = { useCaseSensitiveFileNames: true, fileExists: existsSync };
+      exports.getParsedCommandLineOfConfigFile = file => {
+        if (!existsSync(file)) return undefined;
+        const { compilerOptions = {}, files = [], references = [] } = JSON.parse(readFileSync(file, "utf8"));
+        const at = it => path.resolve(path.dirname(file), it);
+        return {
+          options: { target: exports.ScriptTarget[compilerOptions.target] },
+          fileNames: files.map(at),
+          projectReferences: references.map(it => ({ path: at(it.path) })),
+        };
+      };
+      exports.resolveProjectReferencePath = ({ path: it }) => (it.endsWith(".json") ? it : path.join(it, "tsconfig.json"));
+      exports.transpileModule = (code, { compilerOptions: { target } }) => {
+        appendFileSync("targets.txt", target + "\\n");
+        return {
+          outputText: target < 9 ? code.replace("#count = $state(0);", "#count = new WeakMap($state(0));") : code,
+          sourceMapText: JSON.stringify({ mappings: code.split("\\n").map((_, i) => (i ? "AACA" : "AAAA")).join(";") }),
+        };
+      };`,
+  };
+  const text = [
+    '<script lang="ts">',
+    "class Counter { #count = $state(0); get count() { return this.#count; } }",
+    "const counter = new Counter();",
+    "</script>",
+    "<!-- svelte-ignore a11y_autofocus -->",
+    "<p>{counter.count}</p>",
+  ].join("\n");
+  const linted = (parserOptions: Record<string, unknown>, files: Record<string, string>) => ({
+    ...svelteRules(text, {}),
+    ...typescriptParser,
+    ...compilers,
+    ...files,
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      import svelte from "eslint-plugin-svelte";
+      import * as ts from "@typescript-eslint/parser";
+      export default [{
+        files: ["**/*.svelte"],
+        languageOptions: { parser, parserOptions: { parser: ts, extraFileExtensions: [".svelte"], ...${JSON.stringify(parserOptions)} } },
+        plugins: { svelte },
+        rules: { "svelte/no-unused-svelte-ignore": "error" },
+      }];`,
+  });
+  const unused = ["5:20-5:34 2 svelte/no-unused-svelte-ignore svelte-ignore comment is used, but not warned"];
+  const app = JSON.stringify({ compilerOptions: { target: "ES2020" }, files: ["a.svelte"] });
+  const other = JSON.stringify({ files: ["b.ts"] });
+  const solution = JSON.stringify({ files: [], references: [{ path: "./tsconfig.app.json" }] });
+
+  test.each([
+    ["no project", {}, { "tsconfig.json": app }, "99", unused],
+    ["`project: true`", { project: true }, { "tsconfig.json": app }, "7", []],
+    [
+      "the second `project` that has the file",
+      { project: ["./tsconfig.json", "./tsconfig.app.json"] },
+      { "tsconfig.json": other, "tsconfig.app.json": app },
+      "7",
+      [],
+    ],
+    [
+      "`projectService` and a reference",
+      { projectService: true },
+      { "tsconfig.json": solution, "tsconfig.app.json": app },
+      "7",
+      [],
+    ],
+  ])(
+    "with %s",
+    async (_, parserOptions, files, target, reported) => {
+      const result = await lint(linted(parserOptions, files), ["-f", "json", "a.svelte"], ["targets.txt"]);
+      expect(result.files["targets.txt"]).toBe(`${target}\n`);
+      expect(places(result.raw)).toEqual(reported);
+      expect(result.exitCode).toBe(reported.length ? 1 : 0);
+    },
+    timeout,
+  );
+});
+
+// Each rule about the scopes of a component on one that it reports something in, and something it leaves alone, as ESLint
+// reports it there with svelte-eslint-parser 1.9.0 and eslint-plugin-svelte 3.23.1.
+describe.concurrent("the scope rules of eslint-plugin-svelte here", () => {
+  test.each([
+    [
+      "infinite-reactive-loop",
+      { "svelte/infinite-reactive-loop": "error" },
+      "<svelte:options runes={false} />\n<script>\n  import { tick } from 'svelte';\n  let a = 0;\n  let b = 0;\n  const bump = async () => { await fetch(''); a += 1; };\n  $: if (a) tick().then(() => { a = 1; });\n  $: if (b) { b = 2; }\n  $: bump(a);\n</script>\n",
+      "a.svelte: 6:47 svelte/infinite-reactive-loop Possibly it may occur an infinite reactive loop.\na.svelte: 7:33 svelte/infinite-reactive-loop Possibly it may occur an infinite reactive loop.\na.svelte: 9:6 svelte/infinite-reactive-loop Possibly it may occur an infinite reactive loop because this function may update `a`.",
+    ],
+    [
+      "no-dom-manipulating",
+      { "svelte/no-dom-manipulating": "error" },
+      "<script>\n  let div;\n  let span;\n  let comp;\n  const clear = () => { div.remove(); span.textContent = ''; span.focus(); comp.remove(); };\n</script>\n<div bind:this={div}></div>\n<span bind:this={span}>x</span>\n<Comp bind:this={comp} />\n<button on:click={clear}>x</button>\n",
+      "a.svelte: 5:25 svelte/no-dom-manipulating Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.\na.svelte: 5:39 svelte/no-dom-manipulating Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.",
+    ],
+    [
+      "no-immutable-reactive-statements",
+      { "svelte/no-immutable-reactive-statements": "error" },
+      "<svelte:options runes={false} />\n<script>\n  const a = 1;\n  let b = 2;\n  export let c;\n  $: x = a * 2;\n  $: y = b * 2;\n  $: z = c;\n  function f() { b = 3; }\n</script>\n{x}{y}{z}<button on:click={f}>x</button>\n",
+      "a.svelte: 6:10 svelte/no-immutable-reactive-statements This statement is not reactive because all variables referenced in the reactive statement are immutable.",
+    ],
+    [
+      "no-inner-declarations",
+      { "svelte/no-inner-declarations": ["error", "both", { "blockScopedFunctions": "disallow" }] },
+      "<script>\n  var a = 1;\n  function f() { var b = 2; return b; }\n  if (a) {\n    var c = 3;\n    function g() {}\n  }\n</script>\n",
+      "a.svelte: 5:5 svelte/no-inner-declarations Move variable declaration to program root.\na.svelte: 6:5 svelte/no-inner-declarations Move function declaration to program root.",
+    ],
+    [
+      "no-not-function-handler",
+      { "svelte/no-not-function-handler": "error" },
+      "<script>\n  const handler = 'x';\n  const ok = () => {};\n</script>\n<button on:click={handler}>a</button>\n<button onclick={{}}>b</button>\n<button on:click={ok}>c</button>\n<button onclick={ok}>d</button>\n",
+      "a.svelte: 5:19 svelte/no-not-function-handler Unexpected string value in event handler.\na.svelte: 6:18 svelte/no-not-function-handler Unexpected object in event handler.",
+    ],
+    [
+      "no-reactive-reassign",
+      { "svelte/no-reactive-reassign": "error" },
+      "<svelte:options runes={false} />\n<script>\n  let n = 0;\n  $: double = n * 2;\n  $: items = [n];\n  function reset() { double = 0; items.push(1); n = 1; }\n</script>\n<input bind:value={double} />\n<button on:click={reset}>{items}</button>\n",
+      "a.svelte: 6:22 svelte/no-reactive-reassign Assignment to reactive value 'double'.\na.svelte: 6:34 svelte/no-reactive-reassign Assignment to reactive value 'items'.\na.svelte: 8:8 svelte/no-reactive-reassign Assignment to reactive value 'double'.",
+    ],
+    [
+      "no-store-async",
+      { "svelte/no-store-async": "error" },
+      "<script>\n  import { readable, writable } from 'svelte/store';\n  const a = readable(0, async (set) => { set(await fetch('')); });\n  const b = writable(0, (set) => set(1));\n</script>\n",
+      "a.svelte: 3:25 svelte/no-store-async Do not pass async functions to svelte stores.",
+    ],
+    [
+      "no-unnecessary-state-wrap",
+      { "svelte/no-unnecessary-state-wrap": "error" },
+      "<script>\n  import { SvelteSet } from 'svelte/reactivity';\n  const set = $state(new SvelteSet());\n  const plain = new SvelteSet();\n  let other = $state(new Set());\n</script>\n",
+      "a.svelte: 3:22 svelte/no-unnecessary-state-wrap SvelteSet is already reactive, $state wrapping is unnecessary. [1 suggestion]",
+    ],
+    [
+      "prefer-svelte-reactivity",
+      { "svelte/prefer-svelte-reactivity": "error" },
+      "<script>\n  const a = new Map();\n  a.set(1, 2);\n  const b = new Set([1]);\n  const c = new URL('https://bun.sh');\n  c.hash = 'x';\n</script>\n{a}{b}{c}\n",
+      "a.svelte: 2:13 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.",
+    ],
+    [
+      // Upstream's tracker no longer follows a variable once it has found an instance in it mutable, and `$s` of a store is
+      // no variable.
+      "prefer-svelte-reactivity after a mutable instance, and on a store",
+      { "svelte/prefer-svelte-reactivity": "error" },
+      '<script>\n  import { writable } from "svelte/store";\n  let items = $state(new Map());\n  function a() { items = new Map(items); items.set(1, 2); }\n  function b() { items = new Map(); }\n  const s = writable(new Set());\n  $s = new Set();\n  $s.add(1);\n</script>\n{a}{b}\n',
+      "a.svelte: 4:26 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.",
+    ],
+    [
+      // The walk of `Date` pops the variable that the check of the `Date` left, so the walk of `Map` follows it again.
+      "prefer-svelte-reactivity on another class after a mutable instance",
+      { "svelte/prefer-svelte-reactivity": "error" },
+      '<script>\n  let value = new Date();\n  value.setDate(1);\n  value = new Map();\n  value.set("x", 1);\n</script>\n',
+      "a.svelte: 2:15 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Date class. Use SvelteDate instead.\na.svelte: 4:11 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.",
+    ],
+    [
+      // Through an alias the walk of `Date` has two frames, which pop `value` and `D`. In one walk of `Map` the second
+      // `new Map()` of `other` is not followed, the walk of `Set` follows it again.
+      "prefer-svelte-reactivity through an alias, and one global after another",
+      { "svelte/prefer-svelte-reactivity": "error" },
+      '<script>\n  const D = Date;\n  let value = new D();\n  value.setDate(1);\n  value = new Map();\n  value.set("x", 1);\n  let other = new Map();\n  other.set(1, 2);\n  other = new Map();\n  other.set(1, 2);\n  other = new Set();\n  other.add(1);\n</script>\n',
+      "a.svelte: 3:15 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Date class. Use SvelteDate instead.\na.svelte: 5:11 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.\na.svelte: 7:15 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Map class. Use SvelteMap instead.\na.svelte: 11:11 svelte/prefer-svelte-reactivity Found a mutable instance of the built-in Set class. Use SvelteSet instead.",
+    ],
+    [
+      "prefer-writable-derived",
+      { "svelte/prefer-writable-derived": "error" },
+      "<script>\n  let { value } = $props();\n  let copy = $state(value);\n  $effect(() => {\n    copy = value;\n  });\n  let other = $state(0);\n  $effect(() => {\n    other = value;\n    other += 1;\n  });\n</script>\n",
+      "a.svelte: 3:7 svelte/prefer-writable-derived Prefer using writable $derived instead of $state and $effect [1 suggestion]",
+    ],
+    [
+      "valid-each-key",
+      { "svelte/valid-each-key": "error" },
+      "<script>\n  let items = [];\n  let id = 1;\n</script>\n{#each items as item (id)}{item}{/each}\n{#each items as item (item.id)}{item}{/each}\n{#each items as item, i (i)}{item}{/each}\n",
+      "a.svelte: 5:23 svelte/valid-each-key Expected key to use the variables which are defined by the `{#each}` block.",
+    ],
+    [
+      "runes-off-rules-with-runes",
+      {
+        "svelte/no-reactive-reassign": "error",
+        "svelte/no-immutable-reactive-statements": "error",
+        "svelte/infinite-reactive-loop": "error",
+      },
+      "<script>\n  let n = $state(0);\n  $: d = n * 2;\n  function f() { d = 1; }\n</script>\n{d}<button on:click={f}>x</button>\n",
+      "",
+    ],
+  ])(
+    "svelte/%s",
+    async (_, rules, text, expected) => {
+      const result = await lint(svelteRules(text, rules), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(expected ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // It runs where `semver.satisfies(VERSION, ">=5.25.0")`, which a version that is none, as with an empty prerelease, does not.
+  test.each([
+    ["5.25.0", true],
+    ["5.25.0+b-1", true],
+    ["5.25.0-next.1", false],
+    ["5.25.0-", false],
+    ["5.25.0-+build", false],
+  ])(
+    "svelte/prefer-writable-derived under Svelte %s",
+    async (version, isReported) => {
+      const text =
+        "<script>\n  let { value } = $props();\n  let copy = $state(value);\n  $effect(() => {\n    copy = value;\n  });\n</script>\n{copy}\n";
+      const files = {
+        ...svelteRules(text, { "svelte/prefer-writable-derived": "error" }),
+        "node_modules/svelte/package.json": JSON.stringify({ name: "svelte", version }),
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      const expected = isReported
+        ? "a.svelte: 3:7 svelte/prefer-writable-derived Prefer using writable $derived instead of $state and $effect [1 suggestion]"
+        : "";
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(isReported ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // It runs under Svelte 3 and 4 only, where the plugin finds that, and on a script in TypeScript.
+  test.each([
+    [
+      "4.2.20",
+      "<script lang=\"ts\">\n  import { createEventDispatcher } from 'svelte';\n  const a = createEventDispatcher();\n  const b = createEventDispatcher<{ x: number }>();\n</script>\n",
+      "a.svelte: 3:13 svelte/require-event-dispatcher-types Type parameters missing for the `createEventDispatcher` function call.",
+    ],
+    [
+      "4.2.20",
+      "<script>\n  import { createEventDispatcher } from 'svelte';\n  const a = createEventDispatcher();\n  const b = createEventDispatcher();\n</script>\n",
+      "",
+    ],
+    [
+      "5.57.2",
+      "<script lang=\"ts\">\n  import { createEventDispatcher } from 'svelte';\n  const a = createEventDispatcher();\n  const b = createEventDispatcher<{ x: number }>();\n</script>\n",
+      "",
+    ],
+  ])(
+    "svelte/require-event-dispatcher-types under Svelte %s on %j",
+    async (version, text, expected) => {
+      const files = {
+        ...svelteRules(text, {}),
+        ...typescriptParser,
+        "node_modules/svelte/package.json": JSON.stringify({ name: "svelte", version }),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          import * as ts from "@typescript-eslint/parser";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { parser: { ts } } },
+            plugins: { svelte },
+            rules: { "svelte/require-event-dispatcher-types": "error" },
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(expected ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // The rules read the variables as svelte-eslint-parser's scope manager has them: a store's `$x` is a reference of `x` that
+  // reads it, a second `$: x = ..` writes `x`, a prop is written where it is exported, also as a constant, and `{@const}` is
+  // no `const` of a script.
+  test.each([
+    [
+      "$x of a store is reassigned",
+      { "svelte/no-reactive-reassign": "error" },
+      "<script>\n$: x = store;\n$x = 1;\n</script>",
+      "a.svelte: 3:1 svelte/no-reactive-reassign Assignment to reactive value '$x'.",
+    ],
+    [
+      "$x of a store makes it mutable",
+      { "svelte/no-immutable-reactive-statements": "error" },
+      "<script>\nlet x = [];\n$: y = x;\nfunction update() { $x = []; }\n</script>",
+      "",
+    ],
+    [
+      "$x of a store is the element",
+      { "svelte/no-dom-manipulating": "error" },
+      "<script>\nlet el;\nfunction clear() { $el.remove(); }\n</script>\n<div bind:this={$el} />",
+      "a.svelte: 3:20 svelte/no-dom-manipulating Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.",
+    ],
+    // The body of a snippet at the top comes after the rest of the template, and each `$x` but the first of them counts twice.
+    [
+      "$x of a store is the element, in a snippet",
+      { "svelte/no-dom-manipulating": "error" },
+      '<script>\nimport { writable } from "svelte/store";\nconst el = writable(null);\n</script>\n{#snippet removeButton()}\n  <button onclick={() => $el.remove()}>Remove</button>\n{/snippet}\n<div bind:this={$el}></div>\n{@render removeButton()}',
+      "a.svelte: 6:26 svelte/no-dom-manipulating Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.\na.svelte: 6:26 svelte/no-dom-manipulating Don't manipulate the DOM directly. The Svelte runtime can get confused if there is a difference between the actual DOM and the DOM expected by the Svelte runtime.",
+    ],
+    [
+      "$x of a store is reassigned, in a snippet",
+      { "svelte/no-reactive-reassign": "error" },
+      '<script>\nimport { writable } from "svelte/store";\nexport let store = writable("");\n$: value = store;\n</script>\n{#snippet input()}\n  <input bind:value={$value} />\n{/snippet}\n<input bind:value={$value} />\n{@render input()}',
+      "a.svelte: 7:10 svelte/no-reactive-reassign Assignment to reactive value '$value'.\na.svelte: 7:10 svelte/no-reactive-reassign Assignment to reactive value '$value'.\na.svelte: 9:8 svelte/no-reactive-reassign Assignment to reactive value '$value'.",
+    ],
+    [
+      "a second $: assigns again",
+      { "svelte/no-reactive-reassign": "error" },
+      "<script>\n$: x = input;\n$: x = input + 1;\n</script>",
+      "a.svelte: 3:4 svelte/no-reactive-reassign Assignment to reactive value 'x'.",
+    ],
+    [
+      "a prop exported by name is written",
+      { "svelte/no-immutable-reactive-statements": "error" },
+      "<script>\nlet value = 1;\nexport { value };\n$: doubled = value * 2;\n</script>",
+      "",
+    ],
+    [
+      "an exported let is written",
+      { "svelte/no-unnecessary-state-wrap": ["error", { allowReassign: true }] },
+      '<script>\nimport { SvelteSet } from "svelte/reactivity";\nexport let items = $state(new SvelteSet());\n</script>',
+      "",
+    ],
+    [
+      "an exported const is written",
+      { "svelte/no-unnecessary-state-wrap": ["error", { allowReassign: true }] },
+      '<script>\nimport { SvelteSet } from "svelte/reactivity";\nexport const items = $state(new SvelteSet());\n</script>',
+      "",
+    ],
+    [
+      "{@const} is no const of a script",
+      { "svelte/no-not-function-handler": "error" },
+      "{#each rows as row}\n  {@const handler = 1}\n  <button onclick={handler} />\n{/each}",
+      "",
+    ],
+  ])(
+    "see the variables of svelte-eslint-parser: %s",
+    async (_, rules, text, expected) => {
+      const result = await lint(svelteRules(text, rules), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(expected ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // Each variable that `$:` declares is found by its assignment, not among all of them for each statement.
+  test(
+    "lint many $: statements",
+    async () => {
+      const statements = Array.from({ length: 1600 }, (_, i) => `$: a${i} = input;`).join("\n");
+      const text = `<script>\nlet input = 0;\n${statements}\nfunction f() { a7 = 1; input = 2; }\n</script>`;
+      const rules = { "svelte/no-reactive-reassign": "error", "svelte/no-immutable-reactive-statements": "error" };
+      const result = await lint(svelteRules(text, rules), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 1603:16 svelte/no-reactive-reassign Assignment to reactive value 'a7'.",
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // The variables, definitions and references that a rule of a JavaScript plugin sees in svelte-eslint-parser's scope manager are
+  // what svelte-eslint-parser 1.9.0 has, recorded in oracle/svelte-scopes.expected.json: of stores, `$:`, props, `{@const}`,
+  // blocks, snippets, `let:`, classes, `arguments`, and of the components in oracle/svelte-scopes.witnesses.json. `probe/scopes`
+  // writes them as svelte-scopes.mjs does. The references that svelte-eslint-parser adds have no identifier in the tree. They do not say
+  // `svelteVirtualReference` here, which no rule of eslint-plugin-svelte reads, and are the only references whose identifier is
+  // not in the tree: those for the types of directives are not made.
+  test(
+    "have the variables of svelte-eslint-parser's scope manager",
+    async () => {
+      const components: Record<string, string> = { ...scopeCases, ...scopeWitnesses };
+      const recorder = pathToFileURL(join(import.meta.dir, "oracle/svelte-scopes.mjs")).href;
+      const files: Record<string, string> = {
+        ...svelteRules("", {}),
+        ...typescriptParser,
+        ...components,
+        "node_modules/svelte/package.json": JSON.stringify({ name: "svelte", version: "5.57.2" }),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import * as ts from "@typescript-eslint/parser";
+          import { scopesOf } from ${JSON.stringify(recorder)};
+          const scopes = {
+            create: ({ sourceCode, report }) => ({
+              Program: node => report({ node, message: JSON.stringify(scopesOf(sourceCode, sourceCode.text, sourceCode.hasBOM, () => true)) }),
+            }),
+          };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { parser: ts } },
+            plugins: { probe: { rules: { scopes } } },
+            rules: { "probe/scopes": "error" },
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", ...Object.keys(components)]);
+      const found: Record<string, unknown[]> = {};
+      const handedOff: string[] = [];
+      for (const { filePath, messages } of JSON.parse(result.raw)) {
+        const name = filePath.replaceAll("\\", "/").split("/").at(-1);
+        const probed = messages.find((it: { ruleId: string }) => it.ruleId === "probe/scopes");
+        // ESLint lints a component that is not read here as Svelte reads it, and its fake `Linter` runs no `Program` listener.
+        if (!probed) handedOff.push(name);
+        else found[name] = scopeDifferences(JSON.parse(probed.message), scopesOfParser[name]);
+      }
+      expect(handedOff.sort()).toEqual([]);
+      expect(Object.keys(found).length + handedOff.length).toBe(Object.keys(components).length);
+      expect(Object.fromEntries(Object.entries(found).filter(([, it]) => it.length > 0))).toEqual({});
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+});
+
+// A component linted with eslint-plugin-svelte's processor, as `processor: "svelte/svelte"` names it, `local/shout`, which only
+// ESLint runs, and `rules`. `aliases`: the plugin is `sv` too. `local`: more rules of `local`, as the properties of an object.
+function processed(
+  text: string,
+  rules: Record<string, unknown>,
+  {
+    settings = {},
+    processor = true,
+    aliases = false,
+    local = "",
+  }: { settings?: object; processor?: boolean; aliases?: boolean; local?: string },
+) {
+  return {
+    ...svelteRules(text, {}),
+    ...sveltePorts(`shout: ${quietShout}, ${local}`),
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      import svelte from "eslint-plugin-svelte";
+      export default [{
+        files: ["**/*.svelte"],
+        languageOptions: { parser },
+        plugins: { svelte, ${aliases ? "sv: svelte, " : ""}local: svelte },
+        ${processor ? 'processor: "svelte/svelte",' : ""}
+        settings: ${JSON.stringify(settings)},
+        rules: ${JSON.stringify(rules)},
+      }];`,
+  };
+}
+
+// `line:column-endLine:endColumn severity rule message`, the suppressed ones last.
+function places(json: string) {
+  type Message = {
+    line: number;
+    column: number;
+    endLine?: number;
+    endColumn?: number;
+    severity: number;
+    ruleId: string | null;
+    message: string;
+  };
+  const [{ messages, suppressedMessages }]: { messages: Message[]; suppressedMessages: Message[] }[] = JSON.parse(json);
+  const line = (it: Message, suppressed: boolean) =>
+    `${it.line}:${it.column}${it.endLine ? `-${it.endLine}:${it.endColumn}` : ""} ${it.severity} ${it.ruleId} ${it.message}${suppressed ? " [suppressed]" : ""}`;
+  return [...messages.map(it => line(it, false)), ...suppressedMessages.map(it => line(it, true))];
+}
+
+// The rules of eslint-plugin-svelte's tests of `svelte/comment-directive` and `settings.svelte.ignoreWarnings`, with
+// `no-restricted-syntax` in the place of `space-infix-ops`, which is about layout and does not run here.
+const commentDirective = {
+  "no-undef": "error",
+  "no-restricted-syntax": ["error", "BinaryExpression"],
+  "svelte/no-at-html-tags": "error",
+  "svelte/comment-directive": "error",
+};
+const reportingUnused = {
+  "no-unused-vars": "error",
+  "svelte/comment-directive": ["error", { reportUnusedDisableDirectives: true }],
+  "svelte/no-at-html-tags": "error",
+  "svelte/no-at-debug-tags": "error",
+};
+const ignoring = {
+  "no-undef": "error",
+  "no-restricted-syntax": ["error", "BinaryExpression"],
+  "svelte/no-at-html-tags": "error",
+  "svelte/no-at-debug-tags": "error",
+  "svelte/system": "error",
+};
+
+// What ESLint 10 with svelte-eslint-parser 1.9.0 and eslint-plugin-svelte 3.23.1 reports on each, or what `--fix` makes of it.
+// The first 32 are the plugin's own tests of the processor.
+describe.concurrent("the processor of eslint-plugin-svelte here", () => {
+  test.each([
+    [
+      "disable all rules if <!-- eslint-disable -->",
+      `
+      <!-- eslint-disable -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [],
+    ],
+    [
+      "disable specific rules if <!-- eslint-disable no-restricted-syntax -->",
+      `
+      <!-- eslint-disable no-restricted-syntax -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "3:7-3:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "enable all rules if <!-- eslint-enable -->",
+      `
+      <!-- eslint-disable -->
+      {@html a+b}
+      <!-- eslint-enable -->
+      {@html a+b}
+       `,
+      commentDirective,
+      {},
+      [
+        "5:7-5:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "5:14-5:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "5:14-5:15 2 no-undef 'a' is not defined.",
+        "5:16-5:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "enable specific rules if <!-- eslint-enable no-restricted-syntax -->",
+      `
+      <!-- eslint-disable svelte/no-at-html-tags, no-restricted-syntax -->
+      {@html a+b}
+      <!-- eslint-enable no-restricted-syntax -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+        "5:14-5:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "5:14-5:15 2 no-undef 'a' is not defined.",
+        "5:16-5:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "should not affect to the code in <script>.",
+      `
+      <!-- eslint-disable -->
+      {@html a+b}
+      <script>
+        a;
+      </script>
+      `,
+      commentDirective,
+      {},
+      ["5:9-5:10 2 no-undef 'a' is not defined."],
+    ],
+    [
+      "disable specific rules if <!-- eslint-disable no-restricted-syntax ,, , svelte/no-at-html-tags -->",
+      `
+      <!-- eslint-disable no-restricted-syntax ,, , svelte/no-at-html-tags -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      ["3:14-3:15 2 no-undef 'a' is not defined.", "3:16-3:17 2 no-undef 'b' is not defined."],
+    ],
+    [
+      "disable all rules if <!-- eslint-disable-line -->",
+      `
+      {@html a+b} <!-- eslint-disable-line -->
+      `,
+      commentDirective,
+      {},
+      [],
+    ],
+    [
+      "disable specific rules if <!-- eslint-disable-line no-restricted-syntax -->",
+      `
+      {@html a+b} <!-- eslint-disable-line no-restricted-syntax -->
+      `,
+      commentDirective,
+      {},
+      [
+        "2:7-2:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "2:14-2:15 2 no-undef 'a' is not defined.",
+        "2:16-2:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "don't disable rules if <!-- eslint-disable-line --> is on another line",
+      `
+      <!-- eslint-disable-line -->
+      {@html a+b}
+      <!-- eslint-disable-line -->
+      `,
+      commentDirective,
+      {},
+      [
+        "3:7-3:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "3:14-3:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "disable all rules if <!-- eslint-disable-next-line -->",
+      `
+      <!-- eslint-disable-next-line -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [],
+    ],
+    [
+      "disable specific rules if <!-- eslint-disable-next-line no-restricted-syntax -->",
+      `
+      <!-- eslint-disable-next-line no-restricted-syntax -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "3:7-3:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "don't disable rules if <!-- eslint-disable-next-line --> is on another line",
+      `
+      <!-- eslint-disable-next-line -->
+
+      {@html a+b} <!-- eslint-disable-next-line -->
+      <!-- eslint-disable-next-line -->
+      `,
+      commentDirective,
+      {},
+      [
+        "4:7-4:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "4:14-4:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "4:14-4:15 2 no-undef 'a' is not defined.",
+        "4:16-4:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "should affect only the next line",
+      `
+      <!-- eslint-disable-next-line svelte/no-at-html-tags, no-restricted-syntax -->
+      {@html a+b}
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+        "4:7-4:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "4:14-4:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "4:14-4:15 2 no-undef 'a' is not defined.",
+        "4:16-4:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "disable all rules if <!-- eslint-disable -- description -->",
+      `
+      <!-- eslint-disable -- description -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [],
+    ],
+    [
+      "enable all rules if <!-- eslint-enable -- description -->",
+      `
+      <!-- eslint-disable -- description -->
+      {@html a+b}
+      <!-- eslint-enable -- description -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "5:7-5:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "5:14-5:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "5:14-5:15 2 no-undef 'a' is not defined.",
+        "5:16-5:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "enable specific rules if <!-- eslint-enable no-restricted-syntax -- description -->",
+      `
+      <!-- eslint-disable svelte/no-at-html-tags, no-restricted-syntax -- description -->
+      {@html a+b}
+      <!-- eslint-enable no-restricted-syntax -- description -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+        "5:14-5:17 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "5:14-5:15 2 no-undef 'a' is not defined.",
+        "5:16-5:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "disable all rules if <!-- eslint-disable-line -- description -->",
+      `
+      {@html a+b} <!-- eslint-disable-line -- description -->
+      `,
+      commentDirective,
+      {},
+      [],
+    ],
+    [
+      "disable specific rules if <!-- eslint-disable-line no-restricted-syntax -- description -->",
+      `
+      {@html a+b} <!-- eslint-disable-line no-restricted-syntax -- description -->
+      `,
+      commentDirective,
+      {},
+      [
+        "2:7-2:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "2:14-2:15 2 no-undef 'a' is not defined.",
+        "2:16-2:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "disable all rules if <!-- eslint-disable-next-line -- description -->",
+      `
+      <!-- eslint-disable-next-line -- description -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [],
+    ],
+    [
+      "disable specific rules if <!-- eslint-disable-next-line no-restricted-syntax -- description -->",
+      `
+      <!-- eslint-disable-next-line no-restricted-syntax -- description -->
+      {@html a+b}
+      `,
+      commentDirective,
+      {},
+      [
+        "3:7-3:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "3:14-3:15 2 no-undef 'a' is not defined.",
+        "3:16-3:17 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "reportUnusedDisableDirectives: report unused <!-- eslint-disable -->",
+      `
+        <!-- eslint-disable -->
+        <div>Hello</div>
+      `,
+      reportingUnused,
+      {},
+      ["2:9-2:32 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported)."],
+    ],
+    [
+      "reportUnusedDisableDirectives: dont report unused <!-- eslint-disable -->",
+      `
+        <!-- eslint-disable -->
+        <div>{@html foo}{@debug foo}</div>
+      `,
+      reportingUnused,
+      {},
+      [],
+    ],
+    [
+      "reportUnusedDisableDirectives: disable and report unused <!-- eslint-disable -->",
+      `
+        <!-- eslint-disable -->
+        <div>{@html foo}{@debug foo}</div>
+        <!-- eslint-enable -->
+        <!-- eslint-disable -->
+        <div>Hello</div>
+      `,
+      reportingUnused,
+      {},
+      ["5:9-5:32 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported)."],
+    ],
+    [
+      "reportUnusedDisableDirectives: report unused <!-- eslint-disable svelte/no-at-debug-tags, svelte/no-at-html-tags -->",
+      `
+        <!-- eslint-disable svelte/no-at-debug-tags, svelte/no-at-html-tags -->
+        <div>Hello</div>
+      `,
+      reportingUnused,
+      {},
+      [
+        "2:29-2:52 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported from 'svelte/no-at-debug-tags').",
+        "2:54-2:76 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported from 'svelte/no-at-html-tags').",
+      ],
+    ],
+    [
+      "reportUnusedDisableDirectives: report unused <!-- eslint-disable-next-line svelte/no-at-debug-tags, svelte/no-at-html-tags -->",
+      `
+        <!-- eslint-disable-next-line svelte/no-at-debug-tags, svelte/no-at-html-tags -->
+        <div>Hello</div>
+        <div>{@html foo}{@debug foo}</div>
+      `,
+      reportingUnused,
+      {},
+      [
+        "2:39-2:62 2 svelte/comment-directive Unused eslint-disable-next-line directive (no problems were reported from 'svelte/no-at-debug-tags').",
+        "2:64-2:86 2 svelte/comment-directive Unused eslint-disable-next-line directive (no problems were reported from 'svelte/no-at-html-tags').",
+        "4:14-4:25 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "4:25-4:37 2 svelte/no-at-debug-tags Unexpected `{@debug}`.",
+      ],
+    ],
+    [
+      "reportUnusedDisableDirectives: dont report used <!-- eslint-disable-next-line svelte/no-at-debug-tags, svelte/no-at-html-tags -->",
+      `
+        <!-- eslint-disable-next-line svelte/no-at-debug-tags, svelte/no-at-html-tags -->
+        <div>{@html foo}{@debug foo}</div>
+      `,
+      reportingUnused,
+      {},
+      [],
+    ],
+    [
+      "reportUnusedDisableDirectives: dont report used, with duplicate eslint-disable",
+      `
+        <!-- eslint-disable -->
+        <!-- eslint-disable-next-line svelte/no-at-debug-tags, svelte/no-at-html-tags -->
+        <div>{@html foo}</div><!-- eslint-disable-line svelte/no-at-debug-tags, svelte/no-at-html-tags -->
+      `,
+      reportingUnused,
+      {},
+      [],
+    ],
+    [
+      "reportUnusedDisableDirectives: report unused <!-- eslint-enable -->",
+      `
+        <!-- eslint-enable -->
+      `,
+      reportingUnused,
+      {},
+      ["2:9-2:31 2 svelte/comment-directive Unused eslint-enable directive (reporting is not suppressed)."],
+    ],
+    [
+      "reportUnusedDisableDirectives: report unused <!-- eslint-enable svelte/no-at-debug-tags -->",
+      `
+        <!-- eslint-disable svelte/no-at-html-tags -->
+        <div>{@html foo}</div>
+        <!-- eslint-enable svelte/no-at-debug-tags -->
+      `,
+      reportingUnused,
+      {},
+      [
+        "4:28-4:51 2 svelte/comment-directive Unused eslint-enable directive (reporting from 'svelte/no-at-debug-tags' is not suppressed).",
+      ],
+    ],
+    [
+      "ignoreWarnings: disable rules if ignoreWarnings: [ruleName]",
+      `
+      {@html a+b}
+      {@debug a}
+      <script>
+        a+b;
+      </script>
+      {@html a+b}
+      {@debug a}
+      `,
+      ignoring,
+      {
+        "settings": { "svelte": { "ignoreWarnings": ["no-undef", "no-restricted-syntax", "svelte/no-at-debug-tags"] } },
+      },
+      [
+        "2:7-2:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "5:9-5:12 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "5:9-5:10 2 no-undef 'a' is not defined.",
+        "5:11-5:12 2 no-undef 'b' is not defined.",
+        "7:7-7:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+      ],
+    ],
+    [
+      "ignoreWarnings: disable rules if ignoreWarnings: [regexp]",
+      `
+      {@html a+b}
+      {@debug a}
+      <script>
+        a+b;
+      </script>
+      {@html a+b}
+      {@debug a}
+      `,
+      ignoring,
+      { "settings": { "svelte": { "ignoreWarnings": ["no-undef", "/debug/", "/^no-restricted/"] } } },
+      [
+        "2:7-2:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "5:9-5:12 2 no-restricted-syntax Using 'BinaryExpression' is not allowed.",
+        "5:9-5:10 2 no-undef 'a' is not defined.",
+        "5:11-5:12 2 no-undef 'b' is not defined.",
+        "7:7-7:18 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+      ],
+    ],
+    [
+      "ignoreWarnings: without settings",
+      `
+      {@html a+b}
+      {@debug a}
+      <script>
+        a+b;
+      </script>
+      {@html a+b}
+      {@debug a}
+      `,
+      { "svelte/system": "error" },
+      {},
+      [],
+    ],
+    [
+      "without the processor, HTML comments and ignoreWarnings do nothing",
+      `<!-- eslint-disable -->
+{@html a+b}
+<!-- eslint-enable -->
+`,
+      {
+        "no-unused-vars": "error",
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+        "svelte/no-at-html-tags": "error",
+        "svelte/no-at-debug-tags": "error",
+        "svelte/system": "error",
+        "no-undef": "error",
+      },
+      { "settings": { "svelte": { "ignoreWarnings": ["no-undef"] } }, "processor": false },
+      [
+        "2:1-2:12 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "2:8-2:9 2 no-undef 'a' is not defined.",
+        "2:10-2:11 2 no-undef 'b' is not defined.",
+      ],
+    ],
+    [
+      "with the processor and its rules off, HTML comments and ignoreWarnings do nothing",
+      `<!-- eslint-disable -->
+{@html a}
+`,
+      {
+        "svelte/no-at-html-tags": "error",
+        "svelte/comment-directive": "off",
+        "svelte/system": "off",
+        "no-undef": "error",
+      },
+      { "settings": { "svelte": { "ignoreWarnings": ["no-undef"] } } },
+      ["2:1-2:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.", "2:8-2:9 2 no-undef 'a' is not defined."],
+    ],
+    [
+      "a comment of the script turns svelte/comment-directive off",
+      `<script>
+  /* eslint svelte/comment-directive: "off" */
+</script>
+<!-- eslint-disable -->
+{@html a}
+`,
+      { "svelte/no-at-html-tags": "error", "svelte/comment-directive": "error" },
+      {},
+      ["5:1-5:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack."],
+    ],
+    [
+      "comments of the script suppress, HTML comments remove",
+      `<script>
+  /* eslint-disable svelte/no-at-html-tags */
+  let b = 1;
+</script>
+<!-- eslint-disable-next-line no-undef -->
+{@html a + b}
+{@html c}
+`,
+      {
+        "no-unused-vars": "error",
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+        "svelte/no-at-html-tags": "error",
+        "svelte/no-at-debug-tags": "error",
+        "no-undef": "error",
+      },
+      {},
+      [
+        "7:8-7:9 2 no-undef 'c' is not defined.",
+        "6:1-6:14 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack. [suppressed]",
+        "7:1-7:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack. [suppressed]",
+      ],
+    ],
+    [
+      "a comment of the script suppresses an unused HTML directive",
+      `<script>
+  /* eslint-disable svelte/comment-directive */
+</script>
+<!-- eslint-disable -->
+<p>x</p>
+`,
+      reportingUnused,
+      {},
+      ["4:1-4:24 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported). [suppressed]"],
+    ],
+    [
+      "the plugin under another name: its unused reports stay",
+      `<!-- eslint-disable-next-line sv/no-at-html-tags -->
+<p>{@html a}</p>
+<!-- eslint-disable -->
+<p>x</p>
+`,
+      { "sv/no-at-html-tags": "error", "sv/comment-directive": ["error", { "reportUnusedDisableDirectives": true }] },
+      { "aliases": true },
+      [
+        "1:31-1:49 2 sv/comment-directive Unused eslint-disable-next-line directive (no problems were reported from 'sv/no-at-html-tags').",
+        "3:1-3:24 2 sv/comment-directive Unused eslint-disable directive (no problems were reported).",
+      ],
+    ],
+    [
+      "the plugin under two names: each comment-directive reports",
+      `<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+<p>{@html a}</p>
+<!-- eslint-disable-line -->
+`,
+      {
+        "svelte/no-at-html-tags": "error",
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+        "sv/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+      },
+      { "aliases": true },
+      [
+        "1:31-1:53 2 sv/comment-directive Unused eslint-disable-next-line directive (no problems were reported from 'svelte/no-at-html-tags').",
+      ],
+    ],
+    [
+      "svelte/system before svelte/comment-directive: what it ignores leaves a directive unused",
+      `<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+<p>{@html a}</p>
+`,
+      {
+        "svelte/system": "error",
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+        "svelte/no-at-html-tags": "error",
+      },
+      { "settings": { "svelte": { "ignoreWarnings": ["svelte/no-at-html-tags"] } } },
+      [
+        "1:31-1:53 2 svelte/comment-directive Unused eslint-disable-next-line directive (no problems were reported from 'svelte/no-at-html-tags').",
+      ],
+    ],
+    [
+      "svelte/comment-directive before svelte/system: the directive is used",
+      `<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+<p>{@html a}</p>
+`,
+      {
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+        "svelte/system": "error",
+        "svelte/no-at-html-tags": "error",
+      },
+      { "settings": { "svelte": { "ignoreWarnings": ["svelte/no-at-html-tags"] } } },
+      [],
+    ],
+    [
+      "ignoreWarnings that is no array",
+      `{@html a}
+`,
+      { "svelte/system": "error", "svelte/no-at-html-tags": "error" },
+      { "settings": { "svelte": { "ignoreWarnings": "svelte/no-at-html-tags" } } },
+      [
+        "1:1 2 svelte/system The `settings.svelte.ignoreWarnings` must be an array.",
+        "1:1-1:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+      ],
+    ],
+    [
+      "ignoreWarnings with an element that is no string",
+      `{@html a}
+`,
+      { "svelte/system": "warn", "svelte/no-at-html-tags": "error" },
+      { "settings": { "svelte": { "ignoreWarnings": ["svelte/no-at-html-tags", 1] } } },
+      [
+        "1:1 1 svelte/system The array element in the `settings.svelte.ignoreWarnings` must be a string.",
+        "1:1-1:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+      ],
+    ],
+    [
+      "ignoreWarnings with a global regular expression",
+      `{@html a}{@html a}{@html a}
+<p>{@html a}</p>
+`,
+      { "svelte/system": "error", "svelte/no-at-html-tags": "error" },
+      { "settings": { "svelte": { "ignoreWarnings": ["/html/g"] } } },
+      [
+        "1:10-1:19 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "2:4-2:13 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+      ],
+    ],
+    [
+      "a rule list that starts with a comma, a multi-line line directive, and two adjacent comments",
+      `<!-- eslint-disable ,svelte/no-at-debug-tags -->
+<!-- eslint-disable-line
+-->
+{@html a}<!-- eslint-disable --><!-- eslint-enable -->{@html b}
+<!-- eslint-enable -->{@debug a}
+`,
+      reportingUnused,
+      {},
+      [
+        "1:21-1:44 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported from 'svelte/no-at-debug-tags').",
+        "4:1-4:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "5:23-5:33 2 svelte/no-at-debug-tags Unexpected `{@debug}`.",
+      ],
+    ],
+    [
+      "non-ASCII text before the directives, and a script between them",
+      `<p>Ünï 😀</p><!-- eslint-disable svelte/no-at-html-tags -->{@html a}
+<script>
+  let a = 1;
+</script>
+{@html a}<!-- eslint-enable svelte/no-at-html-tags -->{@html a}
+`,
+      reportingUnused,
+      {},
+      [
+        "5:1-5:10 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "5:29-5:51 2 svelte/comment-directive Unused eslint-enable directive (reporting from 'svelte/no-at-html-tags' is not suppressed).",
+        "5:55-5:64 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+      ],
+    ],
+    [
+      "an unused directive of each kind, with severities",
+      `<!-- eslint-disable-line no-undef -->
+<!-- eslint-disable-next-line -->
+<!-- eslint-enable svelte/no-at-html-tags -->
+<!-- eslint-disable no-undef -- why -->
+`,
+      {
+        "no-unused-vars": "error",
+        "svelte/comment-directive": ["warn", { "reportUnusedDisableDirectives": true }],
+        "svelte/no-at-html-tags": "error",
+        "svelte/no-at-debug-tags": "error",
+      },
+      {},
+      [
+        "1:26-1:34 1 svelte/comment-directive Unused eslint-disable-line directive (no problems were reported from 'no-undef').",
+        "4:21-4:29 1 svelte/comment-directive Unused eslint-disable directive (no problems were reported from 'no-undef').",
+      ],
+    ],
+    [
+      "fixes across passes skip what HTML comments disable",
+      `<script>
+  let a = 1;
+</script>
+<head>{!!a ? 1 : 2}</head>
+<!-- eslint-disable-next-line no-extra-boolean-cast -->
+<p>{!!a ? 1 : 2}</p>
+<p>{!!a ? 1 : 2}</p><!-- eslint-disable-line prefer-const -->
+`,
+      {
+        "svelte/no-raw-special-elements": "error",
+        "no-extra-boolean-cast": "error",
+        "prefer-const": "error",
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+      },
+      {},
+      {
+        output: `<script>
+  const a = 1;
+</script>
+<svelte:head>{a ? 1 : 2}</svelte:head>
+<!-- eslint-disable-next-line no-extra-boolean-cast -->
+<p>{!!a ? 1 : 2}</p>
+<p>{a ? 1 : 2}</p><!-- eslint-disable-line prefer-const -->
+`,
+      },
+    ],
+    [
+      "one HTML comment disables a core rule, a Svelte rule and a rule that only ESLint runs",
+      `<!-- eslint-disable-next-line -->
+<p>{@html LOUD}</p>
+<p>{@html LOUD}</p>
+<!-- eslint-disable-next-line local/shout -->
+<p>LOUD</p>
+`,
+      {
+        "no-undef": "error",
+        "svelte/no-at-html-tags": "error",
+        "local/shout": "error",
+        "svelte/comment-directive": ["error", { "reportUnusedDisableDirectives": true }],
+      },
+      {},
+      [
+        "3:1 2 local/shout Shouting.",
+        "3:4-3:16 2 svelte/no-at-html-tags `{@html}` can lead to XSS attack.",
+        "3:11-3:15 2 no-undef 'LOUD' is not defined.",
+      ],
+    ],
+    [
+      // Behind a comma the name is where the directive ends, and as long as it is in UTF-16 code units from there: into the
+      // middle of a character beyond the BMP.
+      "unused directives that name rules behind a comma, beyond ASCII",
+      `<!-- eslint-disable ,é -->
+<!-- eslint-disable ,😀 -->
+`,
+      reportingUnused,
+      {},
+      [
+        "1:21-1:22 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported from 'é').",
+        "2:21-2:23 2 svelte/comment-directive Unused eslint-disable directive (no problems were reported from '😀').",
+      ],
+    ],
+    [
+      // The processor sees what a comment of the script suppresses, and removes it: the HTML comment is used.
+      "an HTML comment disables what a comment of the script suppresses",
+      `<script>/* eslint-disable no-undef -- script */</script>
+<!-- eslint-disable-next-line no-undef -->
+{missing}
+`,
+      { "no-undef": "error", "svelte/comment-directive": ["error", { reportUnusedDisableDirectives: true }] },
+      {},
+      [],
+    ],
+    [
+      "ignoreWarnings disables what a comment of the script suppresses",
+      `<script>/* eslint-disable no-undef -- script */</script>
+
+{missing}
+`,
+      { "no-undef": "error", "svelte/system": "error" },
+      { settings: { svelte: { ignoreWarnings: ["no-undef"] } } },
+      [],
+    ],
+  ] as [string, string, Record<string, unknown>, object, string[] | { output: string }][])(
+    "%s",
+    async (_, text, rules, options, expected) => {
+      const fixes = !Array.isArray(expected);
+      const args = fixes ? ["--fix"] : ["-f", "json"];
+      const result = await lint(processed(text, rules, options), args, ["a.svelte"]);
+      if (fixes) expect(result.files["a.svelte"]).toBe(expected.output);
+      else expect(places(result.raw)).toEqual(expected);
+    },
+    timeout,
+  );
+
+  // ESLint makes the rule, and `new RegExp` throws.
+  test.each([
+    ["/(/", "Invalid regular expression: /(/: Unterminated group"],
+    ["/a/gg", "Invalid flags supplied to RegExp constructor 'gg'"],
+  ])(
+    "ends the run where a pattern of settings.svelte.ignoreWarnings is invalid: %s",
+    async (pattern, said) => {
+      const settings = { svelte: { ignoreWarnings: [pattern] } };
+      const files = processed("{@html a}\n", { "svelte/system": "error" }, { settings });
+      const result = await lint(files, [], []);
+      expect(result.stderr).toContain(`Error while loading rule 'svelte/system': ${said}\nOccurred while linting `);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // `import/no-cycle` asks about the other files, and the component is linted again once all are: the rules about modules run
+  // again, and so do those that leave the processor what disables messages, which sees all that is reported, as in one run,
+  // also what it has removed the first time.
+  test(
+    "removes what a rule about modules reports when the file is linted again",
+    async () => {
+      const text = `<!-- eslint-disable-next-line import/named -->
+<script>import {missing} from "./dep.js";</script>
+<!-- eslint-disable-next-line no-undef -->
+{gone}
+`;
+      const rules = {
+        "import/named": "error",
+        "no-undef": "error",
+        "import/no-cycle": ["error", { disableScc: true }],
+        "svelte/comment-directive": ["error", { reportUnusedDisableDirectives: true }],
+      };
+      const files = {
+        ...svelteRules(text, {}),
+        "dep.js": "export const ok = 1;\n",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, sv: svelte, import: { meta: { name: "eslint-plugin-import" }, rules: {} } },
+            processor: "sv/svelte",
+            settings: { "import/parsers": { espree: [".js"] } },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte", "dep.js"], []);
+      expect(places(result.raw)).toEqual([]);
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  // A fix makes `generics` that only typescript-eslint takes, so ESLint lints the component, also when it is linted again.
+  test(
+    "hands a component to ESLint when it is linted again for a rule about modules, as the first time",
+    async () => {
+      const text = '<script lang="ts" generics="T">import {ok} from "./dep.js";</script>\n';
+      const files = {
+        ...svelteRules(text, {}),
+        ...typescriptParser,
+        "dep.js": "export const ok = 1;\n",
+        ...sveltePorts(`change: {
+          create: ({ report }) => ({
+            Line({ lines }) {
+              const declared = "<script context=module>type await = number;</script>";
+              const at = lines[0].indexOf('generics="T"') + 'generics="'.length;
+              const rest = lines[0].slice(at + 1);
+              if (at >= 'generics="'.length) report({ line: 1, message: "Rename T.", fix: { range: [at, at + 1 + rest.length], text: \`await\${rest}\${declared}\` } });
+            },
+          }),
+        },`),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import * as ts from "@typescript-eslint/parser";
+          import local from "eslint-plugin-svelte";
+          const cycle = { create: () => ({}) };
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser, parserOptions: { parser: ts } },
+            plugins: { import: { meta: { name: "eslint-plugin-import" }, rules: { "no-cycle": cycle } }, local },
+            settings: { "import/parsers": { espree: [".js"] } },
+            rules: { "import/no-cycle": ["error", { disableScc: true }], "local/change": "error" },
+          }];`,
+      };
+      const result = await lint(files, ["--fix", "-f", "json", "a.svelte", "dep.js"], ["a.svelte"]);
+      expect(places(result.raw)).toEqual([]);
+      expect(result.files["a.svelte"]).toBe(
+        '<script lang="ts" generics="await">import {ok} from "./dep.js";</script><script context=module>type await = number;</script>\n',
+      );
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  // ESLint reports `import/named` on entering the import and `no-restricted-syntax` on entering its specifier, whatever the order
+  // of the rules: the processor sees them in that order, also when the file is linted again for the rules about modules, and a
+  // pattern with the `g` flag tests each id from where it matched the one before.
+  const missingNamed = "1:17-1:24 2 import/named missing not found in './dep.js'";
+  const restrictedSpecifier = "1:17-1:24 2 no-restricted-syntax Restricted.";
+  test.each<[boolean, string, string[]]>([
+    [true, "/import|no-restricted/g", [missingNamed]],
+    [false, "/import|no-restricted/g", [missingNamed]],
+    [true, "/./g", [missingNamed, restrictedSpecifier]],
+    [false, "/./g", [missingNamed, restrictedSpecifier]],
+  ])(
+    "the processor sees what is reported when the file is linted again in ESLint's order (import/named first: %p, %s)",
+    async (importFirst, pattern, expected) => {
+      const of = [
+        ["import/named", "error"],
+        ["no-restricted-syntax", ["error", { selector: "ImportSpecifier", message: "Restricted." }]],
+      ];
+      const rules = {
+        ...Object.fromEntries(importFirst ? of : of.toReversed()),
+        "import/no-cycle": ["error", { disableScc: true }],
+        "svelte/system": "error",
+      };
+      const files = {
+        ...svelteRules('<script>import {missing} from "./dep.js";</script>\n', {}),
+        "dep.js": "export const ok = 1;\n",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          export default [{
+            files: ["**/*.svelte"],
+            languageOptions: { parser },
+            plugins: { svelte, import: { meta: { name: "eslint-plugin-import" }, rules: {} } },
+            processor: "svelte/svelte",
+            settings: { "import/parsers": { espree: [".js"] }, svelte: { ignoreWarnings: [${JSON.stringify(pattern)}] } },
+            rules: ${JSON.stringify(rules)},
+          }];`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte", "dep.js"], []);
+      expect(places(result.raw)).toEqual(expected);
+    },
+    timeout,
+  );
+
+  // A pattern with the `g` flag tests each id from its `lastIndex`, which is in UTF-16 code units, as the last match left it.
+  test(
+    "tests ids from where the last match of a pattern of ignoreWarnings ends, in UTF-16 code units",
+    async () => {
+      const reports = 'create: ({ report }) => ({ Line: () => report({ line: 1, message: "Reported." }) })';
+      const rules = { "svelte/system": "error", "local/é": "error", "local/aé": "error" };
+      const settings = { svelte: { ignoreWarnings: ["/é/g"] } };
+      const local = `"é": { ${reports} }, "aé": { ${reports} }`;
+      const result = await lint(processed("<p></p>\n", rules, { settings, local }), ["-f", "json"], []);
+      expect(places(result.raw)).toEqual([]);
+    },
+    timeout,
+  );
+
+  // Without the `u` flag `.` matches each half of 😀, so the id has 8 code units and each of 8 tests matches. With the flag 😀
+  // is one character, and the eighth test starts at the end.
+  test.each([
+    ["g", []],
+    ["gy", []],
+    ["gu", ["1:1 2 local/😀 Reported."]],
+  ])(
+    "a pattern of ignoreWarnings with the flags %s moves lastIndex between the halves of a character",
+    async (flags, kept) => {
+      const reports =
+        "create: ({ report }) => ({ Line: () => { for (let i = 0; i < 8; i++) report({ line: 1, message: 'Reported.' }); } })";
+      const rules = { "svelte/system": "error", "local/😀": "error" };
+      const settings = { svelte: { ignoreWarnings: [`/./${flags}`] } };
+      const local = `"😀": { ${reports} }`;
+      const result = await lint(processed("<p></p>\n", rules, { settings, local }), ["-f", "json"], []);
+      expect(places(result.raw)).toEqual(kept);
+    },
+    timeout,
+  );
+
+  test(
+    "runs in place of the package's, also where ESLint runs a rule of the component",
+    async () => {
+      const text = "<!-- eslint-disable-next-line local/shout -->\n<p>LOUD</p>\n";
+      const rules = { "local/shout": "error", "svelte/comment-directive": "error", "svelte/system": "error" };
+      const result = await lint(processed(text, rules, {}), ["-f", "json"], []);
+      expect(places(result.raw)).toEqual([]);
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+});
+
+// A project with types, as a configuration with `parserOptions.project` has it for the rules of eslint-plugin-svelte that read
+// them: a `tsconfig.json` that includes the components, the types of `svelte/store` and of SvelteKit's modules, and SvelteKit
+// itself in `package.json`, for the rule about navigation. The rules of the package throw where ESLint runs them.
+const typedProject = {
+  ...svelteParser,
+  ...typescriptParser,
+  "node_modules/eslint-plugin-svelte/package.json": JSON.stringify({
+    name: "eslint-plugin-svelte",
+    version: "3.23.1",
+    main: "index.js",
+  }),
+  "node_modules/eslint-plugin-svelte/index.js": `
+    const here = name => ({ meta: { schema: [{ type: "object" }] }, create() { throw new Error(name + " ran in ESLint"); } });
+    const names = ["require-store-reactive-access", "no-navigation-without-resolve", "no-unused-props"];
+    module.exports = { meta: { name: "eslint-plugin-svelte", version: "3.23.1" }, rules: Object.fromEntries(names.map(it => [it, here(it)])) };`,
+  "node_modules/svelte/package.json": JSON.stringify({
+    name: "svelte",
+    version: "5.57.2",
+    exports: { "./store": { types: "./store.d.ts" } },
+  }),
+  "node_modules/svelte/store.d.ts": `
+    export interface Readable<T> { subscribe(run: (value: T) => void, invalidate?: () => void): () => void }
+    export interface Writable<T> extends Readable<T> { set(value: T): void }
+    export function writable<T>(value: T): Writable<T>;`,
+  "kit.d.ts": `
+    declare module "$app/types" { export type ResolvedPathname = \`/\${string}\` & { readonly resolved: true } }
+    declare module "$app/navigation" { export function goto(url: string): Promise<void> }
+    declare module "$app/paths" { export function resolve(route: string): import("$app/types").ResolvedPathname }`,
+  "package.json": JSON.stringify({ devDependencies: { "@sveltejs/kit": "^2.0.0" } }),
+  "tsconfig.json": JSON.stringify({
+    compilerOptions: { strict: true, lib: ["esnext", "dom"], module: "esnext", moduleResolution: "bundler" },
+    include: ["*.svelte", "*.d.ts"],
+  }),
+};
+
+// `files` in `typedProject`, linted with `rules` of eslint-plugin-svelte: with types where `project` names the `tsconfig.json`.
+function typed(files: Record<string, string>, rules: Record<string, unknown>, project = '"./tsconfig.json"') {
+  return {
+    ...typedProject,
+    ...files,
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      import ts from "@typescript-eslint/parser";
+      import svelte from "eslint-plugin-svelte";
+      export default [{
+        files: ["**/*.svelte"],
+        languageOptions: { parser, parserOptions: { parser: ts, project: ${project}, extraFileExtensions: [".svelte"] } },
+        plugins: { svelte },
+        rules: ${JSON.stringify(rules)},
+      }];`,
+  };
+}
+
+// Stores as values: of `svelte/store`, a prop, in an `{#each}`, what an `{#await}` resolves to, what `{#if}` narrows, and two
+// objects that only look like stores, whose `subscribe` takes one function or no functions.
+const stores = `<script lang="ts">
+  import { writable, type Readable } from "svelte/store";
+  const root = writable(1);
+  let { list, promise, maybe }: { list: Readable<number>[]; promise: Promise<Readable<string>>; maybe: Readable<number> | null } = $props();
+  const one = { subscribe(run: (value: number) => void) { run(1); return () => {}; } };
+  const flags = { subscribe(run: number, invalidate: boolean) { return () => {}; } };
+  if (root) console.log(one, flags);
+</script>
+{root}{$root}{one}{flags}
+{#each list as item}{item}{/each}
+{#await promise then value}{value}{/await}
+{#if maybe}{maybe}{/if}
+`;
+
+const navigation = `<script lang="ts">
+  import { goto } from "$app/navigation";
+  import { resolve } from "$app/paths";
+  import type { ResolvedPathname } from "$app/types";
+  let { resolved, plain }: { resolved: ResolvedPathname; plain: string } = $props();
+  goto(resolved);
+  goto(plain);
+  goto(resolve("/about"));
+</script>
+<a href={resolved}>resolved</a><a href={plain}>plain</a>
+`;
+
+const storeRule = { "svelte/require-store-reactive-access": "error" };
+
+describe.concurrent("the rules of eslint-plugin-svelte that use types here", () => {
+  test(
+    "find stores by their types, in the scripts and in the markup, where the configuration makes a program",
+    async () => {
+      const result = await lint(typed({ "a.svelte": stores }, storeRule), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 7:7 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 426,426 "$"]
+        a.svelte: 9:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 468,468 "$"]
+        a.svelte: 10:22 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 514,514 "$"]
+        a.svelte: 11:29 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 555,555 "$"]
+        a.svelte: 12:13 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 582,582 "$"]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // typescript-eslint's program of `project` throws where TypeScript cannot parse the configuration, not where the options do
+  // not agree. The project service opens the file in either. ESLint lints the component where it throws.
+  test.each([
+    ["project", { allowImportingTsExtensions: true }, true],
+    ["project", { notAnOption: true }, false],
+    ["projectService", { allowImportingTsExtensions: true }, true],
+    ["projectService", { notAnOption: true }, true],
+  ])(
+    "with %s and the options %j in the configuration of TypeScript",
+    async (mode, options, isHere) => {
+      const project = mode === "project" ? '"./tsconfig.json"' : "undefined, projectService: true";
+      const text =
+        '<script lang="ts">\n  import { writable } from "svelte/store";\n  const store = writable(1);\n  if (store) {}\n</script>\n';
+      const tsconfig = JSON.parse(typedProject["tsconfig.json"]);
+      Object.assign(tsconfig.compilerOptions, options);
+      const files = typed({ "a.svelte": text, "tsconfig.json": JSON.stringify(tsconfig) }, storeRule, project);
+      const result = await lint(files, ["-f", "json"], []);
+      if (!isHere) {
+        expect(result.stderr).toContain("error: parsed in JavaScript");
+        expect(result.exitCode).toBe(2);
+        return;
+      }
+      expect(summary(result.raw)).toBe(
+        'a.svelte: 4:7 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 97,97 "$"]',
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // typescript-eslint's project service throws for a file that `allowDefaultProject` names and the project includes, and gives
+  // one that no project includes the default project. ESLint lints the component in both cases. `*.js` names no component.
+  test.each([
+    [["a.svelte"], "a.svelte", false],
+    [["other/*.svelte"], "other/c.svelte", false],
+    [["*.js"], "a.svelte", true],
+  ])(
+    "with projectService and allowDefaultProject %j, %s",
+    async (patterns, name, isHere) => {
+      const text =
+        '<script lang="ts">\n  import { writable } from "svelte/store";\n  const store = writable(1);\n  if (store) {}\n</script>\n';
+      const service = `undefined, projectService: { allowDefaultProject: ${JSON.stringify(patterns)} }, tsconfigRootDir: import.meta.dirname`;
+      const files = typed({ [name]: text }, storeRule, service);
+      const result = await lint(files, ["-f", "json", name], []);
+      if (!isHere) {
+        expect(result.stderr).toContain("error: parsed in JavaScript");
+        expect(result.exitCode).toBe(2);
+        return;
+      }
+      expect(summary(result.raw)).toBe(
+        'a.svelte: 4:7 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 97,97 "$"]',
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "find only the stores of svelte/store without a program",
+    async () => {
+      const result = await lint(typed({ "a.svelte": stores }, storeRule, "undefined"), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 7:7 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 426,426 "$"]
+        a.svelte: 9:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 468,468 "$"]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "allow a ResolvedPathname with types, and only resolve() without",
+    async () => {
+      const rules = { "svelte/no-navigation-without-resolve": "error" };
+      const [withTypes, without] = await Promise.all([
+        lint(typed({ "a.svelte": navigation }, rules), ["-f", "json"], []),
+        lint(typed({ "a.svelte": navigation }, rules, "undefined"), ["-f", "json"], []),
+      ]);
+      expect(summary(withTypes.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 7:8 svelte/no-navigation-without-resolve Unexpected goto() call without resolve().
+        a.svelte: 10:35 svelte/no-navigation-without-resolve Unexpected href link without resolve()."
+      `);
+      expect(summary(without.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 6:8 svelte/no-navigation-without-resolve Unexpected goto() call without resolve().
+        a.svelte: 7:8 svelte/no-navigation-without-resolve Unexpected goto() call without resolve().
+        a.svelte: 10:4 svelte/no-navigation-without-resolve Unexpected href link without resolve().
+        a.svelte: 10:35 svelte/no-navigation-without-resolve Unexpected href link without resolve()."
+      `);
+      expect([withTypes.exitCode, without.exitCode]).toEqual([1, 1]);
+    },
+    timeout,
+  );
+
+  // The parser makes `a + b + c` without recursion, and declares any number of constants that name each other.
+  test(
+    "svelte/no-navigation-without-resolve on deeply nested links",
+    async () => {
+      const constants = Array.from({ length: 40_000 }, (_, i) => `const v${i + 1} = ${i ? `v${i}` : '"/x"'};`);
+      const text = `<script>\n  let h;\n${constants.join("\n")}\n</script>\n<a href={${repeated("h + ", 40_000)}h}>x</a>\n<a href={v40000}>y</a>\n`;
+      const rules = { "svelte/no-navigation-without-resolve": "error" };
+      const result = await lint(typed({ "a.svelte": text }, rules, "undefined"), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 40004:4 svelte/no-navigation-without-resolve Unexpected href link without resolve().\n" +
+          "a.svelte: 40005:4 svelte/no-navigation-without-resolve Unexpected href link without resolve().",
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "report in the places of the component, which has the markup before the script and characters beyond ASCII",
+    async () => {
+      const text = `<p title="é">ünïcode {count}</p>
+<script lang="ts">
+  import { writable } from "svelte/store";
+  // 😀
+  const count = writable(0), label = \`\${count}\`;
+</script>
+{#each [count] as c}<b>{c}</b>{/each}
+`;
+      const result = await lint(typed({ "a.svelte": text }, storeRule), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 1:23 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 22,22 "$"]
+        a.svelte: 5:41 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 143,143 "$"]
+        a.svelte: 7:25 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 186,186 "$"]"
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "say the same of components however many are linted, in which order, on how many threads",
+    async () => {
+      const files = typed(
+        { "a.svelte": stores, "b.svelte": navigation },
+        { ...storeRule, "svelte/no-navigation-without-resolve": "error" },
+      );
+      const runs = await Promise.all([
+        lint(files, ["--threads", "1", "-f", "json", "a.svelte", "b.svelte"]),
+        lint(files, ["--threads", "4", "-f", "json", "b.svelte", "a.svelte"]),
+        lint(files, ["-f", "json", "a.svelte"]),
+        lint(files, ["-f", "json", "b.svelte"]),
+      ]);
+      const [together, reversed, a, b] = runs.map(it => summary(it.raw));
+      expect(reversed).toBe(together);
+      expect([a, b].join("\n")).toBe(together);
+      expect(together).toContain("b.svelte: 7:8 svelte/no-navigation-without-resolve");
+    },
+    timeout,
+  );
+
+  test(
+    "fix in as many passes as it takes, with the types of what each pass has made",
+    async () => {
+      const text = `<script lang="ts">
+  import { writable } from "svelte/store";
+  const inner = writable(1);
+  const outer = writable(inner);
+</script>
+{outer}{#if $outer}{$outer}{/if}
+`;
+      const result = await lint(typed({ "a.svelte": text }, storeRule), ["--fix", "-f", "json"], ["a.svelte"]);
+      expect(result.files["a.svelte"]).toMatchInlineSnapshot(`
+        "<script lang="ts">
+          import { writable } from "svelte/store";
+          const inner = writable(1);
+          const outer = writable(inner);
+        </script>
+        {$$outer}{#if $$outer}{$$outer}{/if}
+        "
+      `);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`""`);
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "leave ESLint a residual without types where its rules read none",
+    async () => {
+      const files = typed({ "a.svelte": stores }, { ...storeRule, "svelte/sort-attributes": "error" });
+      // A `Linter` that finds the configuration of the file, as ESLint's, and a parser that makes a program where it is asked to,
+      // as typescript-eslint's does.
+      files["node_modules/eslint/lib/config/flat-config-array.js"] = `
+        exports.FlatConfigArray = class extends Array {
+          constructor(configs) {
+            super();
+            this.push(...configs);
+          }
+          normalize() {}
+          getConfig() {
+            const [rules, plugins] = ["rules", "plugins"].map(key => Object.assign({}, ...Array.from(this, it => it[key])));
+            return { ...Object.assign({}, ...this), rules, plugins };
+          }
+        };`;
+      files["node_modules/eslint/index.js"] = `
+        exports.Linter = class {
+          verify(text, configs, { filename, ruleFilter }) {
+            const config = configs.getConfig(filename);
+            const { ast, services } = config.languageOptions.parser.parseForESLint(text, config.languageOptions.parserOptions);
+            const messages = [];
+            for (const [ruleId, setting] of Object.entries(config.rules)) {
+              const [severity] = [setting].flat();
+              if (!ruleFilter({ ruleId, severity })) continue;
+              const [prefix, name] = ruleId.split("/");
+              const report = ({ line, message }) => messages.push({ ruleId, severity: 2, message, line, column: 1 });
+              config.plugins[prefix].rules[name].create({ sourceCode: { parserServices: services }, report }).Line(ast);
+            }
+            return messages;
+          }
+          getSuppressedMessages() {
+            return [];
+          }
+        };`;
+      files["node_modules/svelte-eslint-parser/index.js"] = `
+        module.exports = {
+          meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+          parseForESLint: (text, options) => ({ ast: { lines: text.split("\\n") }, services: options?.project ? { program: {} } : {} }),
+        };`;
+      files["node_modules/eslint-plugin-svelte/index.js"] = `
+        const says = ({ report, sourceCode }) => ({ Line: () => report({ line: 1, message: sourceCode.parserServices.program ? "with a program" : "without a program" }) });
+        const sorted = { meta: { schema: [] }, create: says };
+        const here = { meta: { schema: [] }, create() { throw new Error("ran in ESLint"); } };
+        const rules = { "sort-attributes": sorted, "require-store-reactive-access": here };
+        module.exports = { meta: { name: "eslint-plugin-svelte", version: "3.23.1" }, rules };`;
+      const result = await lint(files, ["-f", "json"]);
+      const reported = summary(result.raw).split("\n");
+      expect(reported.filter(it => it.includes("sort-attributes"))).toEqual([
+        "a.svelte: 1:1 svelte/sort-attributes without a program",
+      ]);
+      expect(reported.length).toBe(6);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "leave them to ESLint where TypeScript cannot read the configuration, as typescript-eslint throws there",
+    async () => {
+      const files = typed({ "a.svelte": stores }, storeRule);
+      files["tsconfig.json"] = JSON.stringify({ extends: "./missing.json", include: ["*.svelte"] });
+      const result = await lint(files, ["-f", "json"]);
+      // ESLint parses the component, here with a parser that throws, to run the rule with types.
+      expect(result.stderr).toContain("error: parsed in JavaScript");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  // What ESLint reports of the rule there, a comment of the component disables, as it disables the rule here.
+  test(
+    "leave them to ESLint under the comments of the component",
+    async () => {
+      const text =
+        '<script lang="ts">\n  import { writable } from "svelte/store";\n  const store = writable(0);\n  // eslint-disable-next-line svelte/require-store-reactive-access\n  console.log(store + 1);\n</script>\n';
+      const files = typed({ "a.svelte": text }, storeRule);
+      files["tsconfig.json"] = JSON.stringify({ extends: "./missing.json", include: ["*.svelte"] });
+      files["node_modules/eslint/index.js"] = `
+        exports.Linter = class {
+          verify(text, configs, { filename, ruleFilter }) {
+            const config = configs.getConfig(filename);
+            const { ast } = config.languageOptions.parser.parseForESLint(text, config.languageOptions.parserOptions);
+            const messages = [];
+            for (const [ruleId, setting] of Object.entries(config.rules)) {
+              const [severity] = [setting].flat();
+              if (!ruleFilter({ ruleId, severity })) continue;
+              const [prefix, name] = ruleId.split("/");
+              const report = ({ line, column, message }) => messages.push({ ruleId, severity: 2, message, line, column });
+              config.plugins[prefix].rules[name].create({ report }).Line(ast);
+            }
+            return messages;
+          }
+          getSuppressedMessages() {
+            return [];
+          }
+        };`;
+      files["node_modules/eslint/lib/config/flat-config-array.js"] = `
+        exports.FlatConfigArray = class extends Array {
+          constructor(configs) {
+            super();
+            this.push(...configs);
+          }
+          normalize() {}
+          getConfig() {
+            const [rules, plugins] = ["rules", "plugins"].map(key => Object.assign({}, ...Array.from(this, it => it[key])));
+            return { ...Object.assign({}, ...this), rules, plugins };
+          }
+        };`;
+      files["node_modules/svelte-eslint-parser/index.js"] = `
+        module.exports = {
+          meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+          parseForESLint: text => ({ ast: { lines: text.split("\\n") }, services: {} }),
+        };`;
+      files["node_modules/eslint-plugin-svelte/index.js"] = `
+        const store = { meta: { schema: [] }, create: ({ report }) => ({ Line: ({ lines }) => lines.forEach((line, i) => {
+          if (line.includes("store + 1")) report({ line: i + 1, column: 15, message: "Raw store." });
+        }) }) };
+        module.exports = { meta: { name: "eslint-plugin-svelte", version: "3.23.1" }, rules: { "require-store-reactive-access": store } };`;
+      const result = await lint(files, ["-f", "json"]);
+      expect(summary(result.raw)).toBe("a.svelte: 5:15 svelte/require-store-reactive-access Raw store. [suppressed: ]");
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+});
+
+// Components whose props are typed, and what eslint-plugin-svelte 3.23.1 with TypeScript 6.0.3 reports for them: the properties in
+// the order in which TypeScript 6 inserts them (bases in the order of `extends`, a spread's right operand first), one report per
+// printed type of a nested property, and what the types of the imports declare only with `checkImportedTypes`.
+const propsOf = {
+  "heritage.svelte": `<script lang="ts">
+  interface Named { zName: string; aName: string }
+  interface Dated { zDate: Date; aDate: Date }
+  interface Item extends Dated, Named { zItem: number; aItem: number }
+  let { aItem }: Item = $props();
+</script>
+{aItem}
+`,
+  "intersection.svelte": `<script lang="ts">
+  interface Sizes { zSize: number; aSize: number }
+  interface Colors { zColor: string; aColor: string }
+  let { aSize }: Colors & Sizes = $props();
+</script>
+{aSize}
+`,
+  "imported.svelte": `<script lang="ts">
+ import type { Imported } from "./types";
+ interface Base { zBase: number; aBase: number }
+ interface Local extends Base { used: { zNested: string; used: number; aNested: boolean }; zLocal: number; aLocal: number }
+ let { used }: Local & Imported & Pick<{ zPick: boolean; aPick: number }, "zPick" | "aPick"> = $props();
+</script>
+{used.used}`,
+  "types.ts": "export interface Imported { zImported: string; aImported: boolean }\n",
+  // Both nested types print as `{ used: number; missing: number; }`: only the first, that of `right`, is checked.
+  "spread.svelte": `<script lang="ts">
+ const base = { left: { used: 1, missing: 2 } };
+ const both = { ...base, right: { used: 3, missing: 4 } };
+ let props: typeof both = $props();
+</script>{props.left.used}{props.right.used}`,
+  "printed.svelte": `<script lang="ts">
+  const defaults = { zDefault: 1, aDefault: 2 };
+  const settings = { ...defaults, zSetting: true, aSetting: false };
+  let { options }: { options: typeof settings; label: string } = $props();
+</script>
+{options.zDefault}
+`,
+  "index.svelte": `<script lang="ts">
+ interface Props { used: number; zUnused: number; aUnused: number; [key: string]: number }
+ let { used }: Props = $props();
+</script>{used}`,
+};
+
+const unusedProps = (options: object = {}) => ({ "svelte/no-unused-props": ["error", options] });
+
+// Where Bun differs from TypeScript 6 in the components of oracle/types-order/, as [what TypeScript 6 has, what Bun has]: the
+// keys of a mapped type over a union come in the order of the union, `{[K in "z" | "a" | "m"]: number}` and `as Uppercase<K>`.
+const unionOrder: Record<string, [string, string][]> = {
+  "main.svelte": [
+    ["3:7 'z' in 'mapped' is an unused property.", "3:7 'a' in 'mapped' is an unused property."],
+    ["3:7 'a' in 'mapped' is an unused property.", "3:7 'm' in 'mapped' is an unused property."],
+    ["3:7 'm' in 'mapped' is an unused property.", "3:7 'z' in 'mapped' is an unused property."],
+    ["3:7 'Z' in 'remapped' is an unused property.", "3:7 'A' in 'remapped' is an unused property."],
+    ["3:7 'A' in 'remapped' is an unused property.", "3:7 'Z' in 'remapped' is an unused property."],
+  ],
+};
+
+describe.concurrent("svelte/no-unused-props here", () => {
+  test.each([
+    ["ignoreTypePatterns", "batch"],
+    ["ignorePropertyPatterns", "batch"],
+    ["ignoreTypePatterns", "stdin"],
+    ["ignorePropertyPatterns", "stdin"],
+    ["ignoreTypePatterns", "fix"],
+    ["ignorePropertyPatterns", "fix"],
+  ])(
+    "surface invalid %s in the %s path",
+    async (option, mode) => {
+      const text = `<script lang="ts">
+  let { used }: { used: number; unused: number } = $props();
+</script>{used}`;
+      const files = typed(
+        { "a.svelte": text, "b.svelte": text },
+        { ...unusedProps({ [option]: ["/[/"] }), "prefer-const": "error" },
+      );
+      const args =
+        mode === "stdin"
+          ? ["--stdin", "--stdin-filename", "a.svelte"]
+          : mode === "fix"
+            ? ["--fix", "a.svelte"]
+            : ["a.svelte", "b.svelte"];
+      const result = await lint(files, ["-f", "json", ...args], ["a.svelte"], {}, mode === "stdin" ? text : undefined);
+      expect(result.stderr).toContain(
+        "Error while loading rule 'svelte/no-unused-props': Invalid regular expression: /[/: Unterminated character class",
+      );
+      expect(result.stderr).toMatch(/Occurred while linting <dir>\/[ab]\.svelte/);
+      expect(result.raw).toBe("");
+      expect(result.files["a.svelte"]).toBe(text);
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  test.each(["ignoreTypePatterns", "ignorePropertyPatterns"])(
+    "do not compile %s without types",
+    async option => {
+      const files = typed({ "a.svelte": propsOf["spread.svelte"] }, unusedProps({ [option]: ["/[/"] }), "undefined");
+      const result = await lint(files, ["-f", "json"], []);
+      expect(summary(result.raw)).toBe("");
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "keep type-query paths distinct from runtime member accesses",
+    async () => {
+      const files = {
+        "plain.svelte": `<script lang="ts">
+  interface Props { user: { name: string; age: number }; count: number; unused: string }
+  let p: Props = $props();
+</script>{p.user.name}{p.count}`,
+        "query.svelte": `<script lang="ts">
+  interface Props { user: { name: string }; title: string }
+  let props: Props = $props();
+  type User = typeof props.user;
+</script>
+<p>{props.title}</p>`,
+        "typeonly.svelte": `<script lang="ts">
+  interface Props { a: { used: string; miss: number }; unused: number }
+  let p: Props = $props();
+  type A = typeof p.a;
+</script>`,
+        "typedestruct.svelte": `<script lang="ts">
+  interface Props { a: { used: string; miss: number }; unused: number }
+  let { a }: Props = $props();
+  type A = typeof a;
+</script>`,
+      };
+      const result = await lint(typed(files, unusedProps()), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "plain.svelte: 3:7 svelte/no-unused-props 'age' in 'user' is an unused property.
+        plain.svelte: 3:7 svelte/no-unused-props 'unused' is an unused Props property.
+        query.svelte: 3:7 svelte/no-unused-props 'user' is an unused Props property.
+        query.svelte: 3:7 svelte/no-unused-props 'title' is an unused Props property.
+        typedestruct.svelte: 3:7 svelte/no-unused-props 'unused' is an unused Props property.
+        typeonly.svelte: 3:7 svelte/no-unused-props 'a' is an unused Props property.
+        typeonly.svelte: 3:7 svelte/no-unused-props 'unused' is an unused Props property."
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "report the props in the order of TypeScript 6",
+    async () => {
+      const result = await lint(typed(propsOf, unusedProps()), ["-f", "json"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "heritage.svelte: 5:7 svelte/no-unused-props 'zDate' is an unused Props property.
+        heritage.svelte: 5:7 svelte/no-unused-props 'aDate' is an unused Props property.
+        heritage.svelte: 5:7 svelte/no-unused-props 'zName' is an unused Props property.
+        heritage.svelte: 5:7 svelte/no-unused-props 'aName' is an unused Props property.
+        heritage.svelte: 5:7 svelte/no-unused-props 'zItem' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zNested' in 'used' is an unused property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aNested' in 'used' is an unused property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zLocal' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aLocal' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zBase' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aBase' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zPick' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aPick' is an unused Props property.
+        index.svelte: 3:6 svelte/no-unused-props 'zUnused' is an unused Props property.
+        index.svelte: 3:6 svelte/no-unused-props 'aUnused' is an unused Props property.
+        index.svelte: 3:6 svelte/no-unused-props Index signature is unused. Consider using rest operator (...) to capture remaining properties.
+        intersection.svelte: 4:7 svelte/no-unused-props 'zColor' is an unused Props property.
+        intersection.svelte: 4:7 svelte/no-unused-props 'aColor' is an unused Props property.
+        intersection.svelte: 4:7 svelte/no-unused-props 'zSize' is an unused Props property.
+        printed.svelte: 4:7 svelte/no-unused-props 'zSetting' in 'options' is an unused property.
+        printed.svelte: 4:7 svelte/no-unused-props 'aSetting' in 'options' is an unused property.
+        printed.svelte: 4:7 svelte/no-unused-props 'aDefault' in 'options' is an unused property.
+        printed.svelte: 4:7 svelte/no-unused-props 'label' is an unused Props property.
+        spread.svelte: 4:6 svelte/no-unused-props 'missing' in 'right' is an unused property."
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // What eslint-plugin-svelte 3.23.1 with TypeScript 6.0.3 reports for the components of oracle/types-order/ (see
+  // oracle/types-order.mjs). TypeScript 6 orders the constituents of a union as it happened to create the types, and Bun keeps
+  // them sorted: where that shows, `unionOrder` has the messages of TypeScript 6 and those here.
+  test(
+    "report the properties of types in the order of TypeScript 6, and print them as it prints them",
+    async () => {
+      const files = typed(typesOrderFiles(), unusedProps({ checkImportedTypes: true }));
+      const result = await lint(files, ["-f", "json", ...typesOrderLinted]);
+      const found: Record<string, string[]> = {};
+      for (const { filePath, messages } of JSON.parse(result.raw)) {
+        found[filePath.replaceAll("\\", "/").split("/").at(-1)] = messages.map(typesOrderShown);
+      }
+      // What TypeScript 6 reports, with what Bun reports in the places of `unionOrder`.
+      const expected = Object.fromEntries(
+        Object.entries(typesOrderExpected.files).map(([name, messages]) => {
+          const here = new Map(unionOrder[name] ?? []);
+          return [name, (messages as string[]).map(it => here.get(it) ?? it)];
+        }),
+      );
+      expect(found).toEqual(expected);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // Each interface extends both of the level below, so the bases reach the first two by 2^40 paths. Each is checked once.
+  test(
+    "check heritage that many bases share once",
+    async () => {
+      let interfaces = "  interface A0 { z: number; a: number }\n  interface B0 { z: number; a: number }\n";
+      for (let i = 1; i <= 40; i++) {
+        interfaces += `  interface A${i} extends A${i - 1}, B${i - 1} {}\n  interface B${i} extends A${i - 1}, B${i - 1} {}\n`;
+      }
+      const text = `<script lang="ts">\n${interfaces}  let props: A40 = $props();\n</script>\n`;
+      const result = await lint(typed({ "a.svelte": text }, unusedProps()), ["-f", "json"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 84:7 svelte/no-unused-props 'z' is an unused Props property.
+        a.svelte: 84:7 svelte/no-unused-props 'a' is an unused Props property."
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "report nothing without types",
+    async () => {
+      const result = await lint(typed(propsOf, unusedProps(), "undefined"), ["-f", "json"], []);
+      expect(summary(result.raw)).toBe("");
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "check what imported types declare with checkImportedTypes",
+    async () => {
+      const files = typed(propsOf, unusedProps({ checkImportedTypes: true }));
+      const result = await lint(files, ["-f", "json", "imported.svelte"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "imported.svelte: 5:6 svelte/no-unused-props 'zNested' in 'used' is an unused property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aNested' in 'used' is an unused property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zLocal' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aLocal' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zBase' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aBase' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zImported' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aImported' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'zPick' is an unused Props property.
+        imported.svelte: 5:6 svelte/no-unused-props 'aPick' is an unused Props property."
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // What TypeScript 6.0.3 prints for these types (`typeChecker.typeToString`), which eslint-plugin-svelte 3.23.1 matches
+  // `ignoreTypePatterns` against: a pattern of all of the text ignores the type only where Bun prints it the same.
+  test.each([
+    ["heritage.svelte", "Item", ""],
+    ["intersection.svelte", "Colors & Sizes", ""],
+    // TypeScript 6 has `"zPick" | "aPick"`, in the order in which it created the types: Bun keeps a union sorted.
+    ["imported.svelte", 'Local & Imported & Pick<{ zPick: boolean; aPick: number; }, "aPick" | "zPick">', ""],
+    ["spread.svelte", "{ right: { used: number; missing: number; }; left: { used: number; missing: number; }; }", ""],
+    [
+      "printed.svelte",
+      "{ options: { zSetting: boolean; aSetting: boolean; zDefault: number; aDefault: number; }; label: string; }",
+      "",
+    ],
+    [
+      "printed.svelte",
+      "{ zSetting: boolean; aSetting: boolean; zDefault: number; aDefault: number; }",
+      "printed.svelte: 4:7 svelte/no-unused-props 'label' is an unused Props property.",
+    ],
+    [
+      "imported.svelte",
+      "{ zNested: string; used: number; aNested: boolean; }",
+      ["zLocal", "aLocal", "zBase", "aBase", "zPick", "aPick"]
+        .map(it => `imported.svelte: 5:6 svelte/no-unused-props '${it}' is an unused Props property.`)
+        .join("\n"),
+    ],
+  ])(
+    "match ignoreTypePatterns against all of a type as TypeScript 6 prints it: %s, %s",
+    async (name, printed, reported) => {
+      const pattern = `/^${printed.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}$/`;
+      const files = typed(propsOf, unusedProps({ ignoreTypePatterns: [pattern] }));
+      const result = await lint(files, ["-f", "json", name], []);
+      expect(summary(result.raw)).toBe(reported);
+      expect(result.exitCode).toBe(reported === "" ? 0 : 1);
+    },
+    timeout,
+  );
+
+  // TypeScript 6 has the keys of `Pick` in the order in which it happened to create the types of their union, here `mKey`
+  // before `zKey`. Bun has the union in its own order.
+  test(
+    "keep its own order for the members of a union",
+    async () => {
+      const text = `<script lang="ts">
+  type Keys = "mKey" | "zKey";
+  let { aKey }: Pick<{ zKey: 1; aKey: 2; mKey: 3 }, Keys | "aKey"> & { mode: "z" | "a" } = $props();
+</script>
+{aKey}
+`;
+      const result = await lint(typed({ "a.svelte": text }, unusedProps()), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 3:7 svelte/no-unused-props 'zKey' is an unused Props property.
+        a.svelte: 3:7 svelte/no-unused-props 'mKey' is an unused Props property.
+        a.svelte: 3:7 svelte/no-unused-props 'mode' is an unused Props property."
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // eslint-plugin-svelte counts a key that is a string only where its value is a plain name, without a default.
+  test(
+    "count the keys of the destructuring as upstream does",
+    async () => {
+      const text = `<script lang="ts">
+  interface Props { "aria-label"?: string; "data-id": string; ["computed"]: number; title: string; zLast: boolean }
+  let { "aria-label": label = "", "data-id": id, ["computed"]: computed, title }: Props = $props();
+</script>
+{label}{id}{computed}{title}
+`;
+      const result = await lint(typed({ "a.svelte": text }, unusedProps()), ["-f", "json"], []);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 3:7 svelte/no-unused-props 'aria-label' is an unused Props property.
+        a.svelte: 3:7 svelte/no-unused-props 'zLast' is an unused Props property."
+      `);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "say the same of components however many are linted, in which order, on how many threads",
+    async () => {
+      const files = typed(propsOf, unusedProps());
+      const names = Object.keys(propsOf).filter(it => it.endsWith(".svelte"));
+      const runs = await Promise.all([
+        lint(files, ["--threads", "1", "-f", "json", ...names]),
+        lint(files, ["--threads", "4", "-f", "json", ...names.toReversed()]),
+        ...names.map(name => lint(files, ["-f", "json", name])),
+      ]);
+      const [together, reversed, ...alone] = runs.map(it => summary(it.raw));
+      expect(reversed).toBe(together);
+      expect(alone.filter(Boolean).sort().join("\n")).toBe(together);
+      expect(together.split("\n").length).toBe(24);
+    },
+    timeout,
+  );
+});
+
+// What svelte-eslint-parser's program of a component says that the program of the scripts alone cannot: the types that it
+// gives to handlers, to the values of components' attributes and to what `let:` declares, `$derived` in a function of its own,
+// JSDoc in a component of JavaScript. The types of Svelte as far as those use them. What is expected is what ESLint with
+// svelte-eslint-parser 1.9.0, typescript-eslint 8.71.1 and Svelte 5.57 reports for the same components.
+const svelteTypes = {
+  "node_modules/svelte/package.json": JSON.stringify({
+    name: "svelte",
+    version: "5.57.2",
+    exports: {
+      ".": { types: "./index.d.ts" },
+      "./elements": { types: "./elements.d.ts" },
+      "./store": { types: "./store.d.ts" },
+    },
+  }),
+  "node_modules/svelte/index.d.ts": `
+    export class SvelteComponent<Props extends Record<string, any> = Record<string, any>, Events extends Record<string, any> = any, Slots extends Record<string, any> = any> {
+      [prop: string]: any;
+      constructor(options: { target: Element; props?: Props });
+      $$prop_def: Props;
+      $$events_def: Events;
+      $$slot_def: Slots;
+    }
+    export interface Component<Props extends Record<string, any> = {}, Exports extends Record<string, any> = {}> {
+      (this: void, internals: unknown, props: Props): Exports;
+    }
+    export type ComponentEvents<Comp extends SvelteComponent> = Comp extends SvelteComponent<any, infer Events> ? Events : never;
+    export type ComponentProps<Comp extends SvelteComponent | Component<any, any>> =
+      Comp extends SvelteComponent<infer Props> ? Props : Comp extends Component<infer Props, any> ? Props : never;`,
+  "node_modules/svelte/elements.d.ts": `
+    type EventHandler<E extends Event = Event, T extends EventTarget = Element> = (event: E & { currentTarget: EventTarget & T }) => any;
+    export interface DOMAttributes<T extends EventTarget> {
+      "on:click"?: EventHandler<MouseEvent, T> | undefined | null;
+      onclick?: EventHandler<MouseEvent, T> | undefined | null;
+      "on:change"?: EventHandler<Event, T> | undefined | null;
+      onchange?: EventHandler<Event, T> | undefined | null;
+    }
+    export interface HTMLAttributes<T extends EventTarget> extends DOMAttributes<T> { class?: string | undefined | null }
+    export interface SvelteHTMLElements {
+      button: HTMLAttributes<HTMLButtonElement>;
+      select: HTMLAttributes<HTMLSelectElement>;
+      [name: string]: { [name: string]: any };
+    }`,
+  "node_modules/svelte/store.d.ts": `
+    export interface Readable<T> { subscribe(run: (value: T) => void, invalidate?: () => void): () => void }
+    export interface Writable<T> extends Readable<T> { set(value: T): void }
+    export function writable<T>(value: T): Writable<T>;
+    export function readable<T>(value: T): Readable<T>;
+    export function derived<S, T>(store: Readable<S>, fn: (value: S) => T): Readable<T>;`,
+  "Widget.ts": `import {SvelteComponent} from "svelte";import type {Readable} from "svelte/store";export default class Widget extends SvelteComponent<{onselect?:(store:Readable<number>)=>void},{select:CustomEvent<Readable<number>>},{default:{store:Readable<number>}}> {}`,
+};
+
+describe.concurrent.each([
+  ["project", '"./tsconfig.json"'],
+  ["projectService", "undefined, projectService: true"],
+])("JavaScript component project roots with %s", (mode, project) => {
+  const helper = `/** @returns {import("svelte/store").Readable<number>} */
+function getStore() { return { subscribe(run) { run(1); return () => {}; } }; }
+`;
+  const component = `<script>
+const store = getStore();
+</script>
+{store}
+`;
+  const config = (allowJs?: boolean) =>
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        allowJs,
+        lib: ["es5"],
+        module: "esnext",
+        moduleResolution: "bundler",
+      },
+      include: ["*.svelte", "*.ts", "*.js"],
+      exclude: ["node_modules"],
+    });
+
+  describe.each([
+    ["plain", false],
+    ["fix", true],
+  ] as const)("%s", (_, fix) => {
+    test.each([
+      ["unset", undefined],
+      ["false", false],
+      ["true", true],
+    ] as const)("preserves the roots discovered with allowJs=%s", async (_, allowJs) => {
+      const components: Record<string, string> = { "a.svelte": component };
+      if (mode === "projectService") components["b.svelte"] = component.replace("<script>", '<script lang="ts">');
+      const files = typed(
+        { ...components, "helpers.js": helper, "tsconfig.json": config(allowJs) },
+        storeRule,
+        project,
+      );
+      const names = Object.keys(components);
+      const args = [...(fix ? ["--fix"] : []), "-f", "json", ...names];
+      const result = await lint(files, args, names);
+      const hasGlobals = allowJs === true || mode === "project";
+      const reports = [
+        'a.svelte: 4:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 46,46 "$"]',
+        ...(mode === "projectService"
+          ? [
+              'b.svelte: 4:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 56,56 "$"]',
+            ]
+          : []),
+      ];
+      expect(summary(result.raw)).toBe(hasGlobals && !fix ? reports.join("\n") : "");
+      expect(result.files).toEqual(
+        Object.fromEntries(
+          Object.entries(components).map(([name, text]) => [
+            name,
+            hasGlobals && fix ? text.replace("{store}", "{$store}") : text,
+          ]),
+        ),
+      );
+      expect(result.exitCode).toBe(hasGlobals && !fix ? 1 : 0);
+    });
+
+    test.each([
+      [
+        "an imported JavaScript module",
+        component.replace("const store", 'import { getStore } from "./helpers.js";\nconst store'),
+        87,
+      ],
+      [
+        "a JSDoc annotation",
+        '<script>\n/** @type {import("svelte/store").Readable<number>} */\nlet store;\n</script>\n{store}\n',
+        86,
+      ],
+    ] as const)("keeps types from %s with allowJs=false", async (_, text, offset) => {
+      const files = typed(
+        {
+          "a.svelte": text,
+          "helpers.js": helper.replace("function getStore", "export function getStore"),
+          "tsconfig.json": config(false),
+        },
+        storeRule,
+        project,
+      );
+      const result = await lint(files, [...(fix ? ["--fix"] : []), "-f", "json", "a.svelte"], ["a.svelte"]);
+      expect(summary(result.raw)).toBe(
+        fix
+          ? ""
+          : `a.svelte: 5:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix ${offset},${offset} "$"]`,
+      );
+      expect(result.files).toEqual({ "a.svelte": fix ? text.replace("{store}", "{$store}") : text });
+      expect(result.exitCode).toBe(fix ? 0 : 1);
+    });
+  });
+
+  test("does not admit an excluded JavaScript component", async () => {
+    const files = typed(
+      {
+        "a.svelte": component,
+        "included.ts": "export {};\n",
+        "helpers.js": helper,
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: { allowJs: false },
+          include: ["included.ts", "helpers.js"],
+        }),
+      },
+      storeRule,
+      project,
+    );
+    const result = await lint(files, ["--fix", "-f", "json", "a.svelte"], ["a.svelte"]);
+    expect(result.stderr).toContain("error: parsed in JavaScript");
+    expect(result.files).toEqual({ "a.svelte": component });
+    expect(result.exitCode).toBe(2);
+  });
+});
+
+const both = { ...storeRule, "svelte/no-navigation-without-resolve": "error" };
+const imports = `import { writable, readable, derived, type Readable } from "svelte/store";`;
+const script = (code: string, markup: string, lang = ' lang="ts"') =>
+  `<script${lang}>\n${code}\n</script>\n${markup}\n`;
+
+describe.concurrent("the program of types of a component, as svelte-eslint-parser makes it", () => {
+  test.each([
+    [
+      "onchange of a <select>",
+      "a.svelte",
+      script(
+        `import {goto} from "$app/navigation";`,
+        `<select onchange={event=>goto(event.currentTarget.value)}><option value="/settings">Settings</option></select>`,
+      ),
+      "a.svelte: 4:31 svelte/no-navigation-without-resolve Unexpected goto() call without resolve().",
+    ],
+    [
+      "on:select of a component, whose events have types",
+      "handler.svelte",
+      script(
+        `import Widget from "./Widget";`,
+        `<Widget on:select={e=>console.log(-e.detail)}/><Widget onselect={store=>console.log(-store)}/>`,
+      ),
+      "handler.svelte: 4:36 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store.",
+    ],
+    [
+      "let: of the slot of a component",
+      "slot.svelte",
+      script(`import Widget from "./Widget";`, "<Widget let:store>{store}</Widget>"),
+      'slot.svelte: 4:20 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 79,79 "$"]',
+    ],
+    [
+      "$derived, which does not narrow what it reads",
+      "derived.svelte",
+      script(
+        `${imports}let maybe:Readable<number>|number=1;const value=$derived(maybe);const text=$derived(maybe+1);`,
+        "{value}{text}",
+      ),
+      'derived.svelte: 2:159 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 177,177 "$"]\nderived.svelte: 4:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 198,198 "$"]',
+    ],
+    [
+      "JSDoc in a component of JavaScript",
+      "js-jsdoc.svelte",
+      script(`/** @type {import("svelte/store").Readable<number>} */\nlet store;`, "{store}", ""),
+      'js-jsdoc.svelte: 5:2 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 86,86 "$"]',
+    ],
+    [
+      "a computed key of a destructuring",
+      "destructuring.svelte",
+      script(`${imports}const key=writable("x");const obj={x:1};const {[key]:value}=obj;`, "{value}"),
+      'destructuring.svelte: 2:123 svelte/require-store-reactive-access Use the $ prefix or the get function to access reactive values instead of accessing the raw store. [fix 141,141 "$"]',
+    ],
+    [
+      "the decoded values of href and rel",
+      "entity.svelte",
+      script(
+        "",
+        `<a href="&#35;section">fragment</a><a href="https&#58;//example.com">url</a><a href="/x" rel="exter&#110;al">external</a>`,
+      ),
+      "",
+    ],
+  ])(
+    "has the types of %s",
+    async (_, name, text, expected) => {
+      const result = await lint(typed({ ...svelteTypes, [name]: text }, both), ["-f", "json", name]);
+      expect(summary(result.raw)).toBe(expected);
+      expect(result.exitCode).toBe(expected ? 1 : 0);
+    },
+    timeout,
+  );
+
+  // An import of a component resolves to `*.svelte` of the ambient declarations, whether the component is linted too or not.
+  test(
+    "says the same of a component that imports another, with or without it",
+    async () => {
+      const files = typed(
+        {
+          ...svelteTypes,
+          "Module.svelte": `<script module lang="ts">import {writable} from "svelte/store";export const store=writable(1);</script>`,
+          "Consumer.svelte": script(`import {store} from "./Module.svelte";`, "{store}"),
+        },
+        storeRule,
+      );
+      const [alone, together] = await Promise.all([
+        lint(files, ["-f", "json", "Consumer.svelte"]),
+        lint(files, ["-f", "json", "Module.svelte", "Consumer.svelte"]),
+      ]);
+      expect([summary(alone.raw), summary(together.raw)]).toEqual(["", ""]);
+      expect([alone.exitCode, together.exitCode]).toEqual([0, 0]);
+    },
+    timeout,
+  );
+
+  // typescript-eslint throws for a component that no project of `project` has among its root files, and that the project
+  // service does not find. ESLint lints it, which says so; the fake parser here throws.
+  test.each([
+    ["project", '"./tsconfig.json"'],
+    ["projectService", "undefined, projectService: true"],
+  ])(
+    "leaves a component that the configuration file does not include to ESLint, with %s",
+    async (_, project) => {
+      const files = typed({ ...svelteTypes, "a.svelte": stores, "included.ts": "export {};\n" }, storeRule, project);
+      files["tsconfig.json"] = JSON.stringify({
+        compilerOptions: { strict: true, lib: ["esnext", "dom"], module: "esnext", moduleResolution: "bundler" },
+        include: ["included.ts", "*.d.ts"],
+      });
+      const result = await lint(files, ["-f", "json", "a.svelte"]);
+      expect(result.stderr).toContain("error: parsed in JavaScript");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+});
+
+// A plugin whose rules read the tree of svelte-eslint-parser, its scopes and its tokens. On a component that is linted here they
+// run in the plugin host on what Bun makes of the component: the fake parser throws if anything parses it in JavaScript. What is
+// expected is what ESLint 10 with svelte-eslint-parser 1.9 reports.
+const readsComponents = `{
+    rules: {
+      label: {
+        meta: { fixable: "code", hasSuggestions: true },
+        create(context) {
+          const { sourceCode } = context;
+          return {
+            'SvelteAttribute[key.name="aria-label"] > SvelteLiteral'(node) {
+              const element = node.parent.parent.parent;
+              if (sourceCode.getText(node) === "Label") return;
+              context.report({
+                node,
+                message: element.type + " " + element.name.name + " " + sourceCode.getText(node) + " " + node.loc.start.line + ":" + node.loc.start.column,
+                fix: fixer => fixer.replaceText(node, "Label"),
+                suggest: [{ desc: "Remove it.", fix: fixer => fixer.remove(node.parent) }],
+              });
+            },
+          };
+        },
+      },
+      scope: {
+        create(context) {
+          const { sourceCode } = context;
+          return {
+            "SvelteMustacheTag > Identifier"(node) {
+              const scope = sourceCode.getScope(node);
+              let reference;
+              for (let it = scope; it && !reference; it = it.upper) reference = it.references.find(r => r.identifier === node);
+              const variable = reference && reference.resolved;
+              const definition = variable && variable.defs[0];
+              const tokens = sourceCode.getTokens(node.parent).map(it => it.type + ":" + it.value).join(" ");
+              context.report({
+                node,
+                message: [scope.type, scope.block.type, definition ? definition.type + "@" + definition.name.range : "none", tokens].join(" "),
+              });
+            },
+          };
+        },
+      },
+    },
+  }`;
+
+const hostedComponent = `<script>
+  let items = [1];
+  let item = 0;
+</script>
+<button aria-label="Close" class:on={item}>{item}</button>
+{#each items as item, i (item)}<span aria-label='Item'>{item /* eslint-disable-line local/scope */}{i}</span>{/each}
+{#snippet row(item)}{item}{/snippet}
+`;
+
+function hosted(rules: Record<string, unknown>) {
+  return {
+    ...svelteParser,
+    "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      const local = ${readsComponents};
+      export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { local }, rules: ${JSON.stringify(rules)} }];`,
+    "a.svelte": hostedComponent,
+  };
+}
+
+describe.concurrent("the rules of plugins on a component that is linted here", () => {
+  const rules = { "local/label": "error", "local/scope": "error" };
+
+  test(
+    "run in the host, on the nodes, scopes and tokens of svelte-eslint-parser, where the component has them",
+    async () => {
+      const result = await lint(hosted(rules), ["-f", "json"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 5:21 local/label SvelteElement button Close 5:20 [fix 74,79 "Label"] [1 suggestion]
+        a.svelte: 5:45 local/scope module Program Variable@34,38 Punctuator:{ Identifier:item Punctuator:}
+        a.svelte: 6:50 local/label SvelteElement span Item 6:49 [fix 162,166 "Label"] [1 suggestion]
+        a.svelte: 7:22 local/scope function SvelteSnippetBlock Parameter@244,248 Punctuator:{ Identifier:item Punctuator:}
+        a.svelte: 6:57 local/scope function SvelteEachBlock Parameter@129,133 Punctuator:{ Identifier:item Punctuator:} [suppressed: ]
+        a.svelte: 6:101 local/scope function SvelteEachBlock Parameter@135,136 Punctuator:{ Identifier:i Punctuator:} [suppressed: ]"
+      `);
+      expect(suggested(result.raw)).toEqual(["5:21 62,80", "6:50 150,167"]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "fix the component in its own text",
+    async () => {
+      const result = await lint(hosted(rules), ["--fix"], ["a.svelte"]);
+      expect(result.files["a.svelte"]).toBe(hostedComponent.replace('"Close"', '"Label"').replace("'Item'", "'Label'"));
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+});
+
+describe.concurrent("hosted component reports and services", () => {
+  test.each(["SvelteMustacheTag", "SvelteMustacheTag:exit", 'SvelteMustacheTag[kind="raw"]', "Program"])(
+    "merges %s with a native rule in listener order",
+    async key => {
+      const files = {
+        ...svelteParser,
+        ...sveltePlugin,
+        "a.svelte": "{@html html}",
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import svelte from "eslint-plugin-svelte";
+          const seen = { create: ({ report }) => ({
+            [${JSON.stringify(key)}](node) { report({ node, message: "Hosted." }); },
+          }) };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { svelte, local: { rules: { seen } } },
+            rules: { "local/seen": "error", "svelte/no-at-html-tags": "error" } }];`,
+      };
+      const result = await lint(files, ["-f", "json"]);
+      const native = "a.svelte: 1:1 svelte/no-at-html-tags `{@html}` can lead to XSS attack.";
+      const hosted = "a.svelte: 1:1 local/seen Hosted.";
+      expect(summary(result.raw)).toBe((key.endsWith(":exit") ? [native, hosted] : [hosted, native]).join("\n"));
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each(["", "\ufeff"])(
+    "keeps UTF-16 ranges and fixes in the component, with BOM %j",
+    async bom => {
+      const files = hosted({ "local/label": "error" });
+      files["a.svelte"] = bom + '<script lang="ts">let label = "🔥";</script><button aria-label="🔥Close" />';
+      files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
+        "> SvelteLiteral'",
+        "> SvelteLiteral[range.0=64][loc.start.column=64]'",
+      );
+      const result = await lint(files, ["-f", "json"]);
+      expect(summary(result.raw)).toBe(
+        'a.svelte: 1:65 local/label SvelteElement button 🔥Close 1:64 [fix 64,71 "Label"] [1 suggestion]',
+      );
+      const fixed = await lint(files, ["--fix"], ["a.svelte"]);
+      expect(fixed.files["a.svelte"]).toBe(files["a.svelte"].replace("🔥Close", "Label"));
+      expect(result.exitCode).toBe(1);
+      expect(fixed.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test.each(["", ' lang="ts"'])(
+    "identifies a component without a template visitor service, script%s",
+    async lang => {
+      const files = {
+        ...svelteParser,
+        "a.svelte": `<script${lang}>let p = Promise.resolve(1);</script>{#await p then value}{value}{/await}`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const inspect = { create({ sourceCode, report }) {
+            return { SvelteAwaitThenBlock(node) {
+              const { isSvelte, isSvelteScript, defineTemplateBodyVisitor } = sourceCode.parserServices;
+              report({ node: node.value, message: JSON.stringify([
+                isSvelte, isSvelteScript, typeof defineTemplateBodyVisitor,
+                "typeAnnotation" in node.value,
+                sourceCode.getNodeByRangeIndex(node.value.range[0]) === node.value,
+              ]) });
+            } };
+          } };
+          export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { local: { rules: { inspect } } },
+            rules: { "local/inspect": "error" } }];`,
+      };
+      const result = await lint(files, ["-f", "json"]);
+      expect(JSON.parse(result.raw)[0].messages.map((it: { message: string }) => it.message)).toEqual([
+        '[true,false,"undefined",false,true]',
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+});
+
+describe.concurrent("hosted component contracts", () => {
+  function fixture(text: string, rule: string, { typed = false, config = "" } = {}) {
+    return {
+      ...svelteParser,
+      ...typescriptParser,
+      "a.svelte": text,
+      "eslint.config.mjs": `
+        import parser from "svelte-eslint-parser";
+        import typescript from "@typescript-eslint/parser";
+        const probe = { ${rule} };
+        export default [
+          { files: ["**/*.svelte"], languageOptions: { parser, parserOptions: ${typed ? "{ parser: typescript }" : "{}"} } },
+          { files: ["**/*.svelte", "**/*.js"], plugins: { own: { rules: { probe } } },
+            rules: { "own/probe": "error" }, ${config} },
+        ];`,
+    };
+  }
+
+  test(
+    "parser errors prevent rule creation",
+    async () => {
+      const result = await lint(
+        fixture("<script>const = 1;</script><p />", 'create() { throw new Error("RULE_EXECUTED_ON_INVALID_INPUT"); }'),
+        ["-f", "json", "a.svelte"],
+      );
+      expect(summary(result.raw)).toBe("a.svelte: 1:15 null Parsing error: Unexpected token = [fatal]");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each([
+    { args: ["--quiet"], unused: true },
+    { args: [], unused: false },
+    { args: ["--quiet", "--max-warnings", "0"], unused: false },
+  ])(
+    "filters warning rules before markVariableAsUsed with $args",
+    async ({ args, unused }) => {
+      const result = await lint(
+        fixture(
+          "<script>const x = 1;</script><p />",
+          'create({ sourceCode }) { return { Program() { sourceCode.markVariableAsUsed("x"); } }; }',
+          { config: 'rules: { "own/probe": "warn", "no-unused-vars": "error" }' },
+        ),
+        ["-f", "json", ...args, "a.svelte"],
+      );
+      expect(summary(result.raw)).toBe(
+        unused ? "a.svelte: 1:15 no-unused-vars 'x' is assigned a value but never used." : "",
+      );
+      expect(result.exitCode).toBe(unused ? 1 : 0);
+    },
+    timeout,
+  );
+
+  test.each(["config", "cli", "enabled"])(
+    "applies inline-global policy before projecting scopes: %s",
+    async policy => {
+      const result = await lint(
+        fixture(
+          "<script>/* global ghost */ ghost;</script><p />",
+          `create({ sourceCode, report }) { return { "Program:exit"(node) {
+            report({ node, message: "ghost=" + sourceCode.scopeManager.globalScope.set.has("ghost") });
+          } }; }`,
+          {
+            config: `rules: { "own/probe": "error", "no-undef": "error" }, linterOptions: { noInlineConfig: ${policy === "config"} }`,
+          },
+        ),
+        ["-f", "json", ...(policy === "cli" ? ["--no-inline-config"] : []), "a.svelte"],
+      );
+      const expected = [`a.svelte: 1:1 own/probe ghost=${policy === "enabled"}`];
+      if (policy === "config") {
+        expected.push(
+          "a.svelte: 1:9 null '/* global ghost */' has no effect because you have 'noInlineConfig' setting in your config.",
+        );
+      }
+      if (policy !== "enabled") expected.push("a.svelte: 1:28 no-undef 'ghost' is not defined.");
+      expect(summary(result.raw)).toBe(expected.join("\n"));
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each([false, true])(
+    "an executed rule with no reports leaves its disable unused, fix=%s",
+    async fix => {
+      const result = await lint(
+        fixture("<script>/* eslint-disable own/probe */ let x = 1;</script><p />", "create() { return {}; }"),
+        ["-f", "json", ...(fix ? ["--fix-dry-run"] : []), "a.svelte"],
+      );
+      expect(summary(result.raw)).toBe(
+        fix
+          ? ""
+          : "a.svelte: 1:9 null Unused eslint-disable directive (no problems were reported from 'own/probe'). [fix 8,38 \" \"]",
+      );
+      expect(JSON.parse(result.raw)[0].output).toBe(fix ? "<script>  let x = 1;</script><p />" : undefined);
+      expect(result.exitCode).toBe(0);
+    },
+    timeout,
+  );
+
+  test(
+    "preserves style text while decoding markup and attribute entities",
+    async () => {
+      const result = await lint(
+        fixture(
+          '<style>.x::after { content: "&amp;" }</style><p title="&amp;">&amp;</p>',
+          `create({ report }) { return {
+            "SvelteText, SvelteLiteral"(node) { report({ node, message: JSON.stringify(node.value) }); },
+          }; }`,
+        ),
+        ["-f", "json", "a.svelte"],
+      );
+      expect(JSON.parse(result.raw)[0].messages.map((it: { message: string }) => JSON.parse(it.message))).toEqual([
+        '.x::after { content: "&amp;" }',
+        "&",
+        "&",
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each([false, true])(
+    "projects escaped identifier token values without changing ranges, typed=%s",
+    async typed => {
+      const text = `<script${typed ? ' lang="ts"' : ""}>const \\u0061 = 1;</script>{a}`;
+      const start = text.indexOf("\\u0061");
+      const result = await lint(
+        fixture(
+          text,
+          `create({ sourceCode, report }) { return { Program(node) {
+          report({ node, message: JSON.stringify(sourceCode.getTokens(node)
+            .filter(token => token.type === "Identifier").map(token => [token.value, token.range, sourceCode.getText(token)])) });
+        } }; }`,
+          { typed },
+        ),
+        ["-f", "json", "a.svelte"],
+      );
+      expect(JSON.parse(JSON.parse(result.raw)[0].messages[0].message)).toEqual([
+        [typed ? "\\u0061" : "a", [start, start + 6], "\\u0061"],
+        ["a", [text.length - 2, text.length - 1], "a"],
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each([false, true])(
+    "retains definition metadata and node identity, typed=%s",
+    async typed => {
+      const result = await lint(
+        fixture(
+          `<script${typed ? ' lang="ts"' : ""}>const a=1,b=2; function f(...args${typed ? ": number[]" : ""}) { return args; }</script>{a}{b}`,
+          `create({ sourceCode, report }) { return { Program(node) {
+            const [declaration, fn] = node.body[0].body;
+            report({ node, message: JSON.stringify(sourceCode.scopeManager.scopes.flatMap(scope => scope.variables)
+              .filter(variable => ["a", "b", "args"].includes(variable.name)).map(variable => [variable.name,
+                ...variable.defs.map(def => ({ kind: def.kind, index: def.index, rest: def.rest,
+                  identity: variable.name === "args" ? def.node === fn && def.name === fn.params[0].argument
+                    : def.parent === declaration && declaration.declarations.includes(def.node) && def.name === def.node.id,
+                })),
+              ])) });
+          } }; }`,
+          { typed },
+        ),
+        ["-f", "json", "a.svelte"],
+      );
+      expect(JSON.parse(JSON.parse(result.raw)[0].messages[0].message)).toEqual(
+        typed
+          ? [
+              ["a", { identity: true }],
+              ["b", { identity: true }],
+              ["args", { rest: true, identity: true }],
+            ]
+          : [
+              ["a", { kind: "const", index: 0, identity: true }],
+              ["b", { kind: "const", index: 1, identity: true }],
+              ["args", { kind: null, index: 0, rest: true, identity: true }],
+            ],
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each([
+    { code: "class C {}", outer: true },
+    { code: "const value = class C {};", outer: false },
+  ])(
+    "preserves inner class definition fields for $code",
+    async ({ code, outer }) => {
+      const files = {
+        ...fixture(
+          `<script>${code}</script>`,
+          `create({ sourceCode, report }) { return { Program(node) {
+            const fields = sourceCode.scopeManager.scopes.flatMap(scope => scope.variables
+              .filter(variable => variable.name === "C").flatMap(variable => variable.defs.map(def => [
+                scope.type, ...["parent", "kind", "index"].map(key => def[key] === undefined ? "undefined" : def[key]),
+              ])));
+            report({ node, message: JSON.stringify(fields) });
+          } }; }`,
+        ),
+        "b.js": code,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte", "b.js"]);
+      const expected = [
+        ...(outer ? [["module", null, null, null]] : []),
+        ["class", "undefined", "undefined", "undefined"],
+      ];
+      expect(
+        JSON.parse(result.raw).map((it: { messages: { message: string }[] }) =>
+          it.messages.map(message => JSON.parse(message.message)),
+        ),
+      ).toEqual([[expected], [expected]]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "configured off preserves parser-injected globals only on components",
+    async () => {
+      const result = await lint(
+        {
+          ...fixture(
+            "<p />",
+            `create({ sourceCode, report }) { return { Program(node) {
+            report({ node, message: JSON.stringify(["$$props", "$state", "ghost"].map(name => {
+              const variable = sourceCode.scopeManager.globalScope.set.get(name);
+              return [name, !!variable, variable && Object.hasOwn(variable, "eslintImplicitGlobalSetting")];
+            })) });
+          } }; }`,
+            { config: 'languageOptions: { globals: { $$props: "off", $state: "off", ghost: "off" } }' },
+          ),
+          "b.js": "",
+        },
+        ["-f", "json", "a.svelte", "b.js"],
+      );
+      expect(
+        JSON.parse(result.raw).map((it: { messages: { message: string }[] }) => JSON.parse(it.messages[0].message)),
+      ).toEqual([
+        [
+          ["$$props", true, false],
+          ["$state", true, false],
+          ["ghost", false, null],
+        ],
+        [
+          ["$$props", false, null],
+          ["$state", false, null],
+          ["ghost", false, null],
+        ],
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+});
+
+describe.concurrent("component service refusals", () => {
+  function fixture(when: "create" | "Program") {
+    return {
+      ...svelteParser,
+      "node_modules/svelte-eslint-parser/index.js": `
+        module.exports = {
+          meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+          parseForESLint: text => ({
+            ast: { lines: text.split("\\n") },
+            services: { getStyleContext() {} },
+          }),
+        };`,
+      "eslint.config.mjs": `
+        import { appendFileSync } from "node:fs";
+        import parser from "svelte-eslint-parser";
+        const seen = {
+          meta: { fixable: "code" },
+          create(context) {
+            const filename = context.filename.split(/[\\\\/]/).at(-1);
+            const services = () => {
+              if (filename.endsWith(".svelte")) context.sourceCode.parserServices.getStyleContext();
+            };
+            if (${JSON.stringify(when)} === "create") services();
+            return {
+              Program(node) {
+                services();
+                appendFileSync("visits.txt", filename + "\\n");
+                context.report({ node, message: "Visited." });
+              },
+              Line({ lines }) {
+                services();
+                appendFileSync("visits.txt", filename + "\\n");
+                const at = lines.join("\\n").indexOf("before");
+                context.report({ line: 1, message: "Visited.",
+                  ...(at < 0 ? {} : { fix: { range: [at, at + 6], text: "after" } }) });
+              },
+            };
+          },
+        };
+        export default [
+          { files: ["**/*.svelte"], languageOptions: { parser } },
+          { files: ["**/*.svelte", "**/*.js", "**/*.ts"], plugins: { local: { rules: { seen } } },
+            rules: { "local/seen": "error" } },
+        ];`,
+      "visits.txt": "",
+    };
+  }
+
+  // ESLint makes a program of the component that it is handed where the configuration asks for one.
+  test.each(["create", "Program"] as const)(
+    "a component whose rule in %s can be refused with a program of types is linted",
+    async when => {
+      const files = fixture(when);
+      files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
+        "languageOptions: { parser } }",
+        "languageOptions: { parser, parserOptions: { projectService: true } } }",
+      );
+      const result = await lint({ ...files, "a.svelte": "<p/>" }, ["-f", "json", "a.svelte"]);
+      expect(summary(result.raw)).toBe("a.svelte: 1:1 local/seen Visited.");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // Where the configuration makes programs, ESLint makes one of each component that it is handed, on the lanes only. Each time
+  // the parser is asked for a program, it marks the engine.
+  test.each(["create", "Program"] as const)(
+    "components whose rule in %s can be refused are linted on the typed lanes",
+    async when => {
+      const files: Record<string, string> = fixture(when);
+      files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
+        "languageOptions: { parser } }",
+        "languageOptions: { parser, parserOptions: { projectService: true } } }",
+      );
+      files["node_modules/svelte-eslint-parser/index.js"] = `
+        const { appendFileSync } = require("node:fs");
+        const realm = Math.random();
+        module.exports = {
+          meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+          parseForESLint(text, options) {
+            if (options?.projectService) appendFileSync("programs.txt", realm + "\\n");
+            return { ast: { lines: text.split("\\n") }, services: { getStyleContext() {} } };
+          },
+        };`;
+      files["programs.txt"] = "";
+      // Large enough that they would pay for more engines than one.
+      const names = Array.from({ length: 32 }, (_, i) => `${i}.svelte`);
+      for (const name of names) files[name] = `<p/><!--${Buffer.alloc(200_000, "x")}-->\n`;
+      const result = await lint(files, ["-f", "json", "--threads", "4", ...names], ["programs.txt"], lanes(2));
+      const programs = result.files["programs.txt"].split("\n").filter(Boolean);
+      expect(programs.length).toBe(32);
+      expect(new Set(programs).size).toBeLessThanOrEqual(2);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test.each(["create", "Program"] as const)(
+    "a refusal in %s preserves the rule on later JS, TS and component files",
+    async when => {
+      // Heavy files (>262144 bytes) share one keeper, largest first, without needing a large AST.
+      const files = {
+        ...fixture(when),
+        "a.svelte": `<p/><!--${Buffer.alloc(400000, "x")}-->`,
+        "b.js": `const b = 1; /*${Buffer.alloc(350000, "x")}*/`,
+        "c.ts": `const c: number = 1; /*${Buffer.alloc(300000, "x")}*/`,
+        "d.svelte": `<p/><!--${Buffer.alloc(280000, "x")}-->`,
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte", "b.js", "c.ts", "d.svelte"], ["visits.txt"]);
+      expect(summary(result.raw)).toMatchInlineSnapshot(`
+        "a.svelte: 1:1 local/seen Visited.
+        b.js: 1:1 local/seen Visited.
+        c.ts: 1:1 local/seen Visited.
+        d.svelte: 1:1 local/seen Visited."
+      `);
+      expect(result.files["visits.txt"]).toBe("a.svelte\nb.js\nc.ts\nd.svelte\n");
+      expect(result.stderr).toBe("Linted 4 files");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // Only the rule that asks runs in ESLint, and only on the components where it asks, in whatever order and on whatever thread
+  // the components are linted. Each rule says where it ran: its `Program` listener runs in the host, `Line` in ESLint.
+  test(
+    "a rule refused on a component runs in ESLint on that component alone",
+    async () => {
+      const files = {
+        ...fixture("create"),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const rule = (name, asks) => ({ create(context) {
+            if (asks(context.filename.split(/[\\\\/]/).at(-1))) context.sourceCode.parserServices.getStyleContext();
+            return {
+              Program(node) { context.report({ node, message: name + " in host" }); },
+              Line() { context.report({ line: 1, message: name + " in eslint" }); },
+            };
+          } });
+          const rules = { seen: rule("seen", it => it !== "b.svelte"), plain: rule("plain", () => false) };
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser } },
+            { files: ["**/*.svelte"], plugins: { local: { rules } }, rules: { "local/seen": "error", "local/plain": "error" } },
+          ];`,
+        "a.svelte": "<p/>",
+        "b.svelte": "<p/>",
+        "c.svelte": "<p/>",
+      };
+      const byFile = (raw: string) => Object.groupBy(summary(raw).split("\n"), it => it.split(":")[0]);
+      const runs = await Promise.all([
+        lint(files, ["-f", "json", "--threads", "1", "a.svelte", "b.svelte", "c.svelte"]),
+        lint(files, ["-f", "json", "--threads", "1", "c.svelte", "b.svelte", "a.svelte"]),
+        lint(files, ["-f", "json", "--threads", "4", "a.svelte", "b.svelte", "c.svelte"]),
+        lint(files, ["-f", "json", "--threads", "4", "a.svelte", "b.svelte", "c.svelte"]),
+      ]);
+      for (const result of runs) {
+        expect(byFile(result.raw)).toEqual({
+          "a.svelte": ["a.svelte: 1:1 local/seen seen in eslint", "a.svelte: 1:1 local/plain plain in host"],
+          "b.svelte": ["b.svelte: 1:1 local/seen seen in host", "b.svelte: 1:1 local/plain plain in host"],
+          "c.svelte": ["c.svelte: 1:1 local/seen seen in eslint", "c.svelte: 1:1 local/plain plain in host"],
+        });
+        expect(result.exitCode).toBe(1);
+      }
+    },
+    timeout,
+  );
+
+  // A processor of a plugin that is not eslint-plugin-svelte gets the component, whose `sv/late` only ESLint runs. `local/seen`
+  // asks for services in the host, so it runs in ESLint too, and the processor gets what both report there.
+  test(
+    "a rule refused on a component that a processor gets runs in ESLint, under the processor",
+    async () => {
+      const files = {
+        ...fixture("create"),
+        ...sveltePackage(
+          `{ late: { create: ({ report }) => ({ Line: () => report({ line: 1, message: "late in eslint" }) }) } }`,
+        ),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          import sv from "eslint-plugin-svelte";
+          const seen = { create(context) {
+            context.sourceCode.parserServices.getStyleContext();
+            return {
+              Program(node) { context.report({ node, message: "seen in host" }); },
+              Line() { context.report({ line: 1, message: "seen in eslint" }); },
+            };
+          } };
+          const processor = {
+            preprocess: text => [text],
+            postprocess: ([messages]) => messages.map(it => ({ ...it, message: "processed: " + it.message })),
+          };
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser } },
+            { files: ["**/*.svelte"], plugins: { svelte: { processors: { svelte: processor } }, sv, local: { rules: { seen } } },
+              processor: "svelte/svelte", rules: { "local/seen": "error", "sv/late": "error" } },
+          ];`,
+        "a.svelte": "<p/>",
+      };
+      const result = await lint(files, ["-f", "json", "a.svelte"]);
+      expect(summary(result.raw)).toBe(
+        "a.svelte: 1:1 local/seen processed: seen in eslint\na.svelte: 1:1 sv/late processed: late in eslint",
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  // ESLint makes `local/early` before `local/needs`, so on b.svelte it fails with what the first throws. That `local/needs` asked
+  // for services on a.svelte does not change that.
+  test(
+    "a rule refused on one component does not fail before an earlier rule on the next",
+    async () => {
+      const files = {
+        ...fixture("create"),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const name = context => context.filename.split(/[\\\\/]/).at(-1);
+          const early = { create(context) {
+            if (name(context) === "b.svelte") throw new Error("EARLY");
+            return {};
+          } };
+          const needs = { create(context) {
+            if (name(context) === "b.svelte") throw new Error("LATE");
+            context.sourceCode.parserServices.getStyleContext();
+            return {};
+          } };
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser } },
+            { files: ["**/*.svelte"], plugins: { local: { rules: { early, needs } } },
+              rules: { "local/early": "error", "local/needs": "error" } },
+          ];`,
+        "a.svelte": "<p/>",
+        "b.svelte": "<p/>",
+      };
+      const result = await lint(files, ["-f", "json", "--threads", "1", "a.svelte", "b.svelte"]);
+      expect(result.stderr).toContain(
+        "Error while loading rule 'local/early': EARLY\nOccurred while linting <dir>/b.svelte",
+      );
+      expect(result.stderr).not.toContain("LATE");
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+
+  test(
+    "fallback keeps running through component fix passes",
+    async () => {
+      const result = await lint(
+        { ...fixture("create"), "a.svelte": "<p>before</p>" },
+        ["--fix", "-f", "json", "a.svelte"],
+        ["a.svelte"],
+      );
+      expect(result.files["a.svelte"]).toBe("<p>after</p>");
+      expect(summary(result.raw)).toBe("a.svelte: 1:1 local/seen Visited.");
+      expect(result.stderr).toBe("Fixed 1 problem in 1 file\nLinted 1 file");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
+  test(
+    "an ordinary type refusal still disables the rule only on ordinary files",
+    async () => {
+      const files = fixture("create");
+      files["eslint.config.mjs"] = files["eslint.config.mjs"].replace(
+        'if (filename.endsWith(".svelte"))',
+        `if (!filename.endsWith(".svelte")) {
+          appendFileSync("visits.txt", "unsupported " + filename + "\\n");
+          throw new Error("You have used a rule which requires type information.");
+        }
+        if (filename.endsWith(".svelte"))`,
+      );
+      const result = await lint(
+        {
+          ...files,
+          "a.js": `const a = 1; /*${Buffer.alloc(400000, "x")}*/`,
+          "b.svelte": `<p/><!--${Buffer.alloc(350000, "x")}-->`,
+          "c.ts": `const c: number = 1; /*${Buffer.alloc(300000, "x")}*/`,
+        },
+        ["-f", "json", "a.js", "b.svelte", "c.ts"],
+        ["visits.txt"],
+      );
+      expect(summary(result.raw)).toBe("b.svelte: 1:1 local/seen Visited.");
+      expect(result.files["visits.txt"]).toBe("unsupported a.js\nb.svelte\n");
+      expect(result.stderr).toContain(
+        "1 rule did not run because rules that run in JavaScript cannot use type information: local/seen",
+      );
+      expect(result.exitCode).toBe(2);
+    },
+    timeout,
+  );
+});
+
+test.concurrent(
+  "component selectors read code coordinates and directive modifiers",
+  async () => {
+    const files = {
+      ...svelteParser,
+      "a.svelte":
+        "<script>const fn = () => 1;</script><button on:click|once={fn}/><button on:click|once|capture={fn} on:focus={fn}/>",
+      "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      // An array is compared as \`String(array)\`: its elements joined by commas.
+      const compared = ['="once"', '="once,capture"', '=""', '="[object Object]"', '!="once"'];
+      const seen = { create: ({ sourceCode, report }) => ({
+        'Identifier[name="fn"][range.0=14][loc.start.column=14]'(node) {
+          report({ node, message: sourceCode.getText(node) });
+        },
+        'SvelteDirective[key.modifiers.length=1][key.modifiers.0="once"]'(node) {
+          report({ node, message: node.key.modifiers.join(",") });
+        },
+        ...Object.fromEntries(compared.map(it => [\`SvelteDirective[key.modifiers\${it}]\`, node => {
+          report({ node, message: \`\${it} \${node.key.modifiers.join(",")}\` });
+        }])),
+      }) };
+      export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { local: { rules: { seen } } },
+        rules: { "local/seen": "error" } }];`,
+    };
+    const result = await lint(files, ["-f", "json"]);
+    expect(
+      JSON.parse(result.raw)[0]
+        .messages.map((it: { message: string }) => it.message)
+        .sort(),
+    ).toEqual([
+      '!="once" ',
+      '!="once" once,capture',
+      '="" ',
+      '="once" once',
+      '="once,capture" once,capture',
+      "fn",
+      "once",
+    ]);
+    expect(result.exitCode).toBe(1);
+  },
+  timeout,
+);
+
+// Recorded with ESLint 10.11.0 and svelte-eslint-parser 1.9.0: the patterns of `let:`, which the program has only a copy of, have
+// the tokens of all of JavaScript.
+test.concurrent(
+  "the tokens of a pattern of let: in a component",
+  async () => {
+    const files = {
+      ...svelteParser,
+      "a.svelte":
+        '<script>import C from "./C.svelte";</script>\n<C let:other={[b = .5, c = /x/g, d = `t${1}u`, e = typeof b >>> 1]} let:item={\\u0061}>{a}{b}{c}{d}{e}</C>\n',
+      "eslint.config.mjs": `
+      import parser from "svelte-eslint-parser";
+      const tokens = { create: context => ({ SvelteDirective(node) {
+        if (node.kind === "Let")
+          context.report({ node, message: context.sourceCode.getTokens(node).map(t => \`\${t.type}:\${t.value}\`).join(" ") });
+      } }) };
+      export default [{ files: ["**/*.svelte"], languageOptions: { parser }, plugins: { local: { rules: { tokens } } },
+        rules: { "local/tokens": "error" } }];`,
+    };
+    const result = await lint(files, ["-f", "json"]);
+    expect(
+      JSON.parse(result.raw)[0].messages.map((it: Record<string, string>) => `${it.line}:${it.column} ${it.message}`),
+    ).toMatchInlineSnapshot(`
+      [
+        "2:4 HTMLIdentifier:let Punctuator:: HTMLIdentifier:other Punctuator:= Punctuator:{ Punctuator:[ Identifier:b Punctuator:= Numeric:.5 Punctuator:, Identifier:c Punctuator:= RegularExpression:/x/g Punctuator:, Identifier:d Punctuator:= Template:\`t\${ Numeric:1 Template:}u\` Punctuator:, Identifier:e Punctuator:= Keyword:typeof Identifier:b Punctuator:>>> Numeric:1 Punctuator:] Punctuator:}",
+        "2:69 HTMLIdentifier:let Punctuator:: HTMLIdentifier:item Punctuator:= Punctuator:{ Identifier:a Punctuator:}",
+      ]
+    `);
+    expect(result.exitCode).toBe(1);
+  },
+  timeout,
+);
+
+// Recorded with ESLint 10.11.0 and svelte-eslint-parser 1.9.0. The two files have the same final global settings but different
+// insertion orders, so sharing a normalized lookup table must not make their observable scope order the same.
+describe.concurrent("configured globals retain property order", () => {
+  test.each([
+    { extension: "js", typed: false, component: false },
+    { extension: "ts", typed: true, component: false },
+    { extension: "svelte", typed: false, component: true },
+    { extension: "svelte", typed: true, component: true },
+  ])(
+    "$extension typed=$typed",
+    async ({ extension, typed, component: isComponent }) => {
+      const code = "zeta; alpha; later; beta;";
+      const text = isComponent ? `<script${typed ? ' lang="ts"' : ""}>${code}</script>` : code;
+      const parser = isComponent ? "svelte" : typed ? "typescript" : "undefined";
+      const files = {
+        ...svelteParser,
+        ...typescriptParser,
+        [`a.${extension}`]: text,
+        [`b.${extension}`]: text,
+        "eslint.config.mjs": `
+        import svelte from "svelte-eslint-parser";
+        import typescript from "@typescript-eslint/parser";
+        const first = { zeta: "readonly", alpha: "writable", later: "off", 10: "readonly", erase: "readonly", Array: "writable" };
+        const reverse = { alpha: "writable", zeta: "readonly", later: "off", 10: "readonly", erase: "readonly", Array: "writable" };
+        const next = { beta: "readonly", alpha: "readonly", later: "writable", erase: "off", 2: "writable", Array: "readonly" };
+        const wanted = new Set([...Object.keys(first), ...Object.keys(next)]);
+        const order = { create(context) { return { "Program:exit"(node) {
+          const scope = context.sourceCode.scopeManager.globalScope;
+          const variables = scope.variables.filter(it => wanted.has(it.name));
+          const references = context.sourceCode.scopeManager.scopes.flatMap(it => it.references).filter(it => wanted.has(it.identifier.name));
+          context.report({ node, message: JSON.stringify({
+            configured: Object.keys(context.languageOptions.globals),
+            variables: variables.map(it => [it.name, it.writeable, it.eslintImplicitGlobalSetting]),
+            set: [...scope.set.keys()].filter(it => wanted.has(it)),
+            identity: variables.every(it => scope.set.get(it.name) === it) && references.every(it => it.resolved === scope.set.get(it.identifier.name)),
+          }) });
+        } }; } };
+        export default [
+          { files: ["**/*.${extension}"], languageOptions: { parser: ${parser}, parserOptions: ${typed ? "{ parser: typescript }" : "{}"} },
+            plugins: { own: { rules: { order } } }, rules: { "own/order": "error", "no-undef": "error", "no-global-assign": "error" } },
+          { files: ["**/a.*"], languageOptions: { globals: first } },
+          { files: ["**/b.*"], languageOptions: { globals: reverse } },
+          { languageOptions: { globals: next } },
+        ];`,
+      };
+      // Use one lane so both orders pass through the same configuration cache and plugin realm.
+      const result = await lint(files, ["-f", "json", "--threads", "1", `a.${extension}`, `b.${extension}`]);
+      const messages: { messages: { ruleId: string; message: string }[] }[] = JSON.parse(result.raw);
+      expect(messages.map(it => it.messages.map(it => it.ruleId))).toEqual([["own/order"], ["own/order"]]);
+      expect(messages.map(it => JSON.parse(it.messages[0].message))).toEqual(
+        [
+          ["zeta", "alpha"],
+          ["alpha", "zeta"],
+        ].map(names => {
+          const set = [...(typed ? ["Array", "2", "10"] : ["2", "10", "Array"]), ...names, "later", "beta"];
+          return {
+            configured: ["2", "10", ...names, "later", "erase", "Array", "beta"],
+            variables: set.map(name => [
+              name,
+              name === "2" || name === "later",
+              name === "2" || name === "later" ? "writable" : "readonly",
+            ]),
+            set,
+            identity: true,
+          };
+        }),
+      );
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+});
+
+describe.concurrent("component globals before rune inference", () => {
+  test.each([undefined, false, true])(
+    "configured runes %s without rune identifiers",
+    async runes => {
+      const files = {
+        ...svelteParser,
+        "a.svelte": "<p />",
+        "eslint.config.mjs": `
+        import parser from "svelte-eslint-parser";
+        const order = { create: ({ sourceCode, report }) => ({ Program(node) {
+          report({ node, message: sourceCode.scopeManager.globalScope.variables.filter(it => it.name.startsWith("$")).map(it => it.name).join(",") });
+        } }) };
+        export default [{ files: ["**/*.svelte"], languageOptions: { parser,
+          parserOptions: ${JSON.stringify({ svelteFeatures: { runes } })} },
+          plugins: { own: { rules: { order } } }, rules: { "own/order": "error" } }];`,
+      };
+      const result = await lint(files, ["-f", "json"]);
+      expect(JSON.parse(result.raw)[0].messages.map((it: { message: string }) => it.message)).toEqual([
+        runes === false
+          ? "$$slots,$$props,$$restProps"
+          : "$$slots,$$props,$$restProps,$state,$derived,$effect,$props,$bindable,$inspect,$host",
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
 });

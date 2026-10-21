@@ -122,7 +122,7 @@ For one run, use `--plugin`. Next to an ESLint config its prefix is the name you
 bun lint --plugin perfectionist --rule 'perfectionist/sort-imports: error'
 ```
 
-With an ESLint config, eight plugins run natively: `@typescript-eslint`, `react`, `react-hooks`, `import`, `n`, `prettier`, `json`, and `markdown`. Everything else runs from `node_modules`, including `unicorn`, `jsx-a11y`, `promise`, `jest`, and `vitest`. Bun's built-in versions of those follow oxlint, so Bun only uses them with `bunfig.toml` or an oxlint config.
+With an ESLint config, nine plugins run natively: `@typescript-eslint`, `react`, `react-hooks`, `import`, `n`, `prettier`, `json`, `markdown`, and, on Svelte components, `svelte` (see [Svelte](#svelte)). Everything else runs from `node_modules`, including `unicorn`, `jsx-a11y`, `promise`, `jest`, and `vitest`. Bun's built-in versions of those follow oxlint, so Bun only uses them with `bunfig.toml` or an oxlint config.
 
 `bun lint --doctor` shows which of your rules run natively and which run in JavaScript.
 
@@ -209,10 +209,37 @@ Bun hands every other file to the `eslint` package in your project, so keep `esl
 
 - A language from another plugin, such as `css/css`.
 - A JSON or Markdown rule that isn't built in, such as one of your own. The whole file then goes to `eslint`.
-- A parser for another file type, such as `vue-eslint-parser`, `svelte-eslint-parser`, or `yaml-eslint-parser`.
+- A parser for another file type, such as `vue-eslint-parser` or `yaml-eslint-parser`.
 - `eslint-plugin-html`.
+- A Svelte component that Bun doesn't lint itself. See [Svelte](#svelte).
 
 You still run `bun lint`, and these files show up in the same report. `bun lint --doctor` shows how many files go to `eslint`.
+
+## Svelte
+
+Where an ESLint config lints `.svelte` files with `svelte-eslint-parser`, Bun lints the components itself:
+
+```js eslint.config.js icon="/icons/javascript.svg"
+import svelte from "eslint-plugin-svelte";
+
+export default [...svelte.configs.recommended];
+```
+
+Rules see a component as `svelte-eslint-parser` 1.9 presents it: the same nodes, tokens, scopes and places. On a component:
+
+- The [rules of `eslint-plugin-svelte`](/lint/rules#svelte) that Bun has run natively in the place of the package's, under whatever name the config gives the plugin, and so does its processor, `processor: "svelte/svelte"`. So do ESLint's core rules and the other built-in rules.
+- The rules of other plugins run in JavaScript, on the same tree.
+- In `.svelte.js` and `.svelte.ts` files, the runes are globals. Bun runs its own rules there, and the installed `eslint` runs those of plugins.
+- `svelte/no-unused-props`, `svelte/require-store-reactive-access` and `svelte/no-navigation-without-resolve` read types where `parserOptions` has `project` or `projectService` and `@typescript-eslint/parser` reads the scripts. Bun makes the same TypeScript of the component that `svelte-eslint-parser` makes for them.
+- `svelte/no-unused-svelte-ignore` compiles the component with the project's `svelte/compiler` and preprocessors, which is JavaScript. It only does so where the config file loads `eslint-plugin-svelte`.
+
+The installed `eslint` runs the rest on the same component, and the reports are merged in ESLint's order:
+
+- The rules of `eslint-plugin-svelte` that Bun doesn't have. `bun lint --doctor` counts the others as native.
+- The rules that need types, such as typescript-eslint's typed rules.
+- A rule of another plugin that reads typescript-eslint's parser services, or that a comment in the component turns on.
+
+The whole component goes to `eslint` where `svelte-eslint-parser` or Svelte would read it otherwise than Bun: with another processor or a `language`, a `compilerOptions.runes` that is a function, a `<template LANG="pug">` whose attribute is not written in lower case, `generics` that typescript-eslint reads otherwise, or a rule that asks for parser services that only `svelte-eslint-parser` has. A fix that makes a component one of those hands it over too. Without `eslint`, such a component is skipped and named in a warning.
 
 ## Processors
 
@@ -229,7 +256,7 @@ export default [
 
 ## Notes
 
-- **JavaScript rules don't get types.** `parserServices.program` is `null`, even with `--type-aware`. A rule that calls typescript-eslint's `getParserServices()` doesn't run, and `bun lint` exits with code `2`.
+- **JavaScript rules don't get types.** `parserServices.program` is `null`, even with `--type-aware`. A rule that calls typescript-eslint's `getParserServices()` doesn't run, and `bun lint` exits with code `2`. On a Svelte component, the installed `eslint` runs it instead.
 - **Plugins run on several threads.** Each thread imports the plugin, so module-level state is per thread, not per run.
 - **Popular plugins load their modules on demand.** When `typescript-eslint`, `eslint-plugin-react`, `eslint-plugin-import`, or another well-known package stores the result of `require()` in a variable or a property, Bun loads the module when that value is first read. Other packages load as usual. If the config or a rule then fails with a `TypeError` or a `ReferenceError`, Bun loads everything and tries again. `BUN_FEATURE_FLAG_DISABLE_DEFERRED_REQUIRE=1` turns this off.
 - **A renamed built-in plugin runs in JavaScript.** For example, `@antfu/eslint-config` registers `@typescript-eslint` as `ts`.

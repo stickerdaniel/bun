@@ -1071,7 +1071,9 @@ impl<const GENERAL: bool> Parser<'_, GENERAL> {
         if !allow_return_type && has_return_colon && self.token() != T::Colon {
             return None;
         }
+        // Once its `=>` is read, TypeScript keeps an arrow function whatever its body is, and reports what is wrong in that.
         if self.has_failed() {
+            self.keep_failure();
             return None;
         }
         if self.options.is_javascript {

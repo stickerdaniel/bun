@@ -421,8 +421,20 @@ impl<'a> Param<'a> {
         Span::new(start, whole.end)
     }
 
+    /// The function that it is a parameter of. `None` if the view of the file hides that function: a parameter of a
+    /// `{#snippet}` or the context of an `{#each}` is not one of a function.
     #[inline]
     pub fn func(self) -> Option<Func<'a>> {
+        let func = self.func_in_program()?;
+        match self.file.view().is_some() && Node::Func(func).is_hidden() {
+            true => None,
+            false => Some(func),
+        }
+    }
+
+    /// The same, with what the view hides.
+    #[inline]
+    pub(crate) fn func_in_program(self) -> Option<Func<'a>> {
         Func::some(self.file, *self.file.bound.param_fn.get(self.id.idx())?)
     }
 }

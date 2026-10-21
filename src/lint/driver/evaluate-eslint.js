@@ -35,6 +35,31 @@ function serializeLanguageOptions({ parser, parserOptions, ...rest }) {
   return out;
 }
 
+// The parsers by the `lang` of a script, as svelte-eslint-parser takes them in `parserOptions.parser`, which has them as they
+// are: JSON cannot say what a module namespace is. Of an object, what `objectId` reads, which the options merge into the
+// parser of an earlier object: `{ name, version, meta: { name, version } }` without what is `undefined`, and `false` for
+// what is neither a string nor `null`. `null` for a parser that is no object. An `undefined` one is left out: the parser
+// before it stays.
+function parserMetadata(parsers) {
+  const isObject = value => value !== null && typeof value === "object";
+  const given = (object, keys) =>
+    Object.fromEntries(
+      keys
+        .filter(key => object[key] !== undefined)
+        .map(key => [key, typeof object[key] === "string" || object[key] === null ? object[key] : false]),
+    );
+  const metadata = parser => {
+    if (typeof parser === "string") return parser;
+    if (!isObject(parser)) return null;
+    const out = given(parser, ["name", "version"]);
+    const { meta } = parser;
+    if (meta !== undefined) out.meta = isObject(meta) ? given(meta, ["name", "version"]) : meta === null ? null : false;
+    return out;
+  };
+  const entries = Object.entries(parsers).filter(([, parser]) => parser !== undefined);
+  return Object.fromEntries(entries.map(([lang, parser]) => [lang, metadata(parser)]));
+}
+
 // What a worker has to know of a parser to stand in for it until a rule calls it: `module` and `export`, the module that exports
 // it, if there is one, the names of its functions, and what else it has that is JSON.
 function describeParser(parser) {
@@ -215,6 +240,8 @@ function serializeConfigObject(given, index) {
   if (languageOptions && typeof languageOptions === "object") {
     out.languageOptions = serializeLanguageOptions(languageOptions);
     if (languageOptions.parser) out.$parser = describeParser(languageOptions.parser);
+    const inner = languageOptions.parserOptions?.parser;
+    if (inner && typeof inner === "object" && !objectId(inner)) out.$parsers = parserMetadata(inner);
   }
   if (processor !== undefined) {
     out.processor = typeof processor === "string" ? processor : ((processor && objectId(processor)) ?? "unknown");

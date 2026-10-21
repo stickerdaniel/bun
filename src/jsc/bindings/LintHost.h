@@ -77,6 +77,8 @@ public:
     bool shortensNodes() const { return m_flags & 256; }
     // Every node, token and comment has `start` and `end`: `has_start_end` in src/lint/estree/mod.rs.
     bool hasStartEnd() const { return m_flags & 512; }
+    // The file is a component of Svelte, as svelte-eslint-parser presents it.
+    bool isSvelte() const { return m_flags & 1024; }
 
     // The index where each line starts. The first is 0.
     const WTF::Vector<uint32_t>& lineStarts()

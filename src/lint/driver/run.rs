@@ -208,6 +208,10 @@ enum Needs {
     Engine,
     /// A rule or processor for which the engine has to run the config file and everything it imports.
     Configuration,
+    /// A component of Svelte, or a module of Svelte, whose [residual](crate::svelte::Residual) has ESLint's parser make a
+    /// program of TypeScript. Each lane keeps its own programs: see [`Work::typed`]. One of at least [`HEAVY`] bytes is a
+    /// [`Needs::Program`].
+    Typed,
     /// A file of at least [`HEAVY`] bytes, which makes an engine's memory grow.
     Heavy,
     /// ESLint's own `Linter` with a parser that builds a TypeScript program, which takes gigabytes.
@@ -217,10 +221,13 @@ enum Needs {
 /// The files that are linted without types, as a work queue for the threads that have a VM.
 struct Files<'f> {
     heavy: &'f [&'f Target],
+    /// [`Needs::Typed`], largest first.
+    typed: &'f [&'f Target],
     /// Files that need a VM, largest first.
     with_engine: &'f [&'f Target],
     plain: &'f [&'f Target],
     next_heavy: AtomicUsize,
+    next_typed: AtomicUsize,
     /// `handed_out` counts the `with_engine` files handed out so far. `ends` counts how many of them came from the
     /// start and how many from the end.
     handed_out: AtomicUsize,
@@ -244,6 +251,15 @@ impl Work for Files<'_> {
 
     fn heavy(&self) -> bool {
         let next = (self.heavy).get(self.next_heavy.fetch_add(1, Ordering::Relaxed));
+        next.map(|target| (self.lint)(target)).is_some()
+    }
+
+    fn has_typed(&self) -> bool {
+        self.next_typed.load(Ordering::Relaxed) < self.typed.len()
+    }
+
+    fn typed(&self) -> bool {
+        let next = (self.typed).get(self.next_typed.fetch_add(1, Ordering::Relaxed));
         next.map(|target| (self.lint)(target)).is_some()
     }
 
@@ -273,16 +289,38 @@ impl Work for Files<'_> {
     }
 }
 
-fn needs(target: &Target) -> Needs {
+/// `typed_by_comments`: the paths of the files whose comments make their residual typed
+/// ([`crate::svelte::is_typed_by_comments`]).
+fn needs(target: &Target, typed_by_comments: &FxHashSet<&[u8]>) -> Needs {
     let Status::Matched(config) = &target.status else {
         return Needs::Nothing;
     };
+    // On a component that is linted here ESLint runs only the rules that only it runs. It is asked for a program of
+    // TypeScript only for those that read types. The other rules of JavaScript plugins run in an engine here.
+    let is_component = crate::svelte::is_native(&target.path, config);
+    let residual = match is_component {
+        true => crate::svelte::Residual::of(config),
+        false => (crate::svelte::is_script(&target.path, config))
+            .then(|| crate::svelte::Residual::of_script(config))
+            .flatten(),
+    };
+    let has_hosted_rules = is_component && crate::svelte::has_hosted_rules(config);
+    match &residual {
+        _ if typed_by_comments.contains(&target.path[..]) => return Needs::Typed.or_program(target),
+        None if is_component && !has_hosted_rules => return Needs::Nothing,
+        Some(residual) if residual.is_typed => return Needs::Typed.or_program(target),
+        // A rule in the host that asks for parser services runs in ESLint, which then makes a program.
+        _ if has_hosted_rules && config.language.wants_types => {
+            return Needs::Typed.or_program(target);
+        }
+        _ => {}
+    }
     let mut on = (config.js_rules.iter()).filter(|it| it.severity != Severity::Off);
     let route = target.route();
     if route == Route::Language {
         return Needs::Nothing;
     }
-    if route != Route::Native && config.language.wants_types {
+    if route != Route::Native && config.language.wants_types && !is_component {
         return Needs::Program;
     }
     let processor = config
@@ -324,6 +362,14 @@ fn may_be_handed_back(target: &Target) -> bool {
 }
 
 impl Needs {
+    /// A typed file of at least [`HEAVY`] bytes stays with the first engine, as a program does.
+    fn or_program(self, target: &Target) -> Needs {
+        match target.size >= HEAVY as u64 {
+            true => Needs::Program,
+            false => self,
+        }
+    }
+
     fn or_heavy(self, target: &Target) -> Needs {
         match target.size >= HEAVY as u64 {
             true => Needs::Heavy,
@@ -739,6 +785,25 @@ impl Run<'_> {
                 listed: None,
             });
         }
+        if crate::svelte::route(&path, config) == Some(true) && crate::svelte::is_reproduced(&text)
+        {
+            let file = (display_path, &path[..]);
+            let result = context.lint_component(&loaded, file, text, config, &on_circular_fixes);
+            return Ok(Linted {
+                files: usize::from(result.is_some()),
+                results: result.into_iter().collect(),
+                listed: None,
+            });
+        }
+        if let Some(config) = context.svelte.config_for_script(&path, config) {
+            let file = (display_path, &path[..]);
+            let result = context.lint_script(&loaded, file, text, &config, &on_circular_fixes);
+            return Ok(Linted {
+                files: usize::from(result.is_some()),
+                results: result.into_iter().collect(),
+                listed: None,
+            });
+        }
         // With another parser, whether the text can be parsed here is only known once it's read.
         if matches!(route, Route::Processor | Route::Language | Route::Eslint)
             || config.language.parser == Parser::Other
@@ -968,9 +1033,26 @@ impl Run<'_> {
             };
             loader.warn(&[b"Skipped ", &count, rules, remedy, them]);
         }
+        // The programs of types of components are checked all at once. Where one is refused, ESLint lints the component with
+        // types.
+        let refused = context.prefill_types_of(
+            &supported,
+            &|target, config| loader.wants_types(&target.loaded, config),
+            &|count, work| pool.for_each(count, 1, work),
+        );
+        // A program is made only on a lane, so these are found before any file is linted.
+        let typed_by_comments: FxHashSet<&[u8]> = (supported.iter())
+            .filter(|it| {
+                crate::svelte::is_typed_by_comments(it, self.options.inline_config)
+                    || refused.contains(&it.path)
+            })
+            .map(|it| &it.path[..])
+            .collect();
+        let needs = |target: &Target| needs(target, &typed_by_comments);
         let with_engine = (supported.iter()).filter(|it| needs(it) != Needs::Nothing);
-        let shared = with_engine.clone().filter(|it| needs(it) < Needs::Heavy);
+        let shared = with_engine.clone().filter(|it| needs(it) < Needs::Typed);
         let size: u64 = shared.map(|it| it.size).sum();
+        let typed = (without_types.iter()).filter(|it| needs(it) == Needs::Typed);
         // Files that a rule may hand back to its package's JavaScript version.
         let may_need_realm =
             (supported.iter()).filter(|it| may_be_handed_back(it) && it.size < HEAVY as u64);
@@ -987,7 +1069,7 @@ impl Run<'_> {
             .map(|it| &*it.configured.rule);
         let has_memory_to_spare = (context.js_plugins).expect_rules(on, loads_more);
         let count = with_engine.count() + may_need_realm.clone().count();
-        (context.js_plugins).expect(count, size, pool.threads());
+        (context.js_plugins).expect(count, size, typed.count(), pool.threads());
         (context.js_plugins).may_need_realm(may_need_realm.map(|it| it.size).sum());
         if !with_types.is_empty() {
             if !is_oxlint {
@@ -1013,16 +1095,26 @@ impl Run<'_> {
         });
         let count = |least: Needs| without_types.partition_point(|target| needs(target) >= least);
         let (with_engine, plain) = without_types.split_at(count(Needs::Engine));
-        let (programs, heavy) = (count(Needs::Program), count(Needs::Heavy));
+        let programs = count(Needs::Program);
+        let (heavy_end, typed_end) = (count(Needs::Heavy), count(Needs::Typed));
         let realms = realms_for(size, pool.threads());
         let sharing = realms.min(context.js_plugins.realms_that_fit());
         let is_linted_once = |it: &&Target| it.route() == Route::Native && it.framework().is_none();
-        let with_extra = realms + usize::from(heavy > 0) + usize::from(has_memory_to_spare);
+        // Helpers are for files that are linted in one pass. A Svelte file can also have a residual for ESLint.
+        let has_svelte = supported.iter().any(|it| match &it.status {
+            Status::Matched(config) => {
+                crate::svelte::is_native(&it.path, config) || crate::svelte::is_script(&it.path, config)
+            }
+            _ => false,
+        });
+        let with_extra = realms + usize::from(heavy_end > 0) + usize::from(has_memory_to_spare);
         // They take a few megabytes.
         let can_have_helpers = (has_memory_to_spare || size >= 1 << 20)
             && realms < 5
             && 3 * with_extra <= pool.threads()
             && !(self.options.fix || self.options.fix_dry_run)
+            && typed_end == heavy_end
+            && !has_svelte
             && with_engine.iter().all(is_linted_once);
         // Two such files at once would take more.
         let has_huge = with_engine.first().is_some_and(|it| it.size >= 1 << 20);
@@ -1030,8 +1122,18 @@ impl Run<'_> {
             true => usize::from(has_huge)..with_extra,
             false => 0..0,
         };
-        let heavy = programs + count_for_one_realm(&with_engine[programs..heavy], size, sharing);
-        let (heavy, with_engine) = with_engine.split_at(heavy);
+        // The files that build a program stay with the first engine. Of the other heavy ones, those that don't fit there go
+        // to every engine, before the light files.
+        let kept = programs + count_for_one_realm(&with_engine[programs..heavy_end], size, sharing);
+        let heavy = &with_engine[..kept];
+        let typed = &with_engine[heavy_end..typed_end];
+        let with_engine: Vec<&Target> =
+            (with_engine[kept..heavy_end].iter()).chain(&with_engine[typed_end..]).copied().collect();
+        let with_engine = &with_engine[..];
+        debug_assert_eq!(
+            heavy.len() + typed.len() + with_engine.len() + plain.len(),
+            without_types.len()
+        );
         pool.expect_files(without_types.iter().map(|it| it.size).sum());
         let (mut results, mut failure) = (Guarded::new(results), Guarded::new(None));
         let lint = |target: &Target| match context.lint_file(target, &on_circular_fixes) {
@@ -1043,16 +1145,18 @@ impl Run<'_> {
         };
         let files = Files {
             heavy,
+            typed,
             with_engine,
             plain,
             next_heavy: AtomicUsize::new(0),
+            next_typed: AtomicUsize::new(0),
             handed_out: AtomicUsize::new(0),
             ends: Default::default(),
             next_plain: AtomicUsize::new(0),
             realms_with_helpers,
             lint: &lint,
         };
-        let workers = match heavy.is_empty() && with_engine.is_empty() {
+        let workers = match heavy.is_empty() && typed.is_empty() && with_engine.is_empty() {
             true => pool.threads_for(plain.iter().map(|it| it.size).sum()),
             false => pool.threads(),
         };
@@ -1069,7 +1173,7 @@ impl Run<'_> {
                 while worker + context.js_plugins.busy() < pool.threads() && files.lint_plain() {}
             });
         };
-        match heavy.is_empty() && with_engine.is_empty() {
+        match heavy.is_empty() && typed.is_empty() && with_engine.is_empty() {
             true => lint_plain(),
             // No VM could start. Lint them here anyway, so that each one fails with the reason.
             false
@@ -1130,6 +1234,7 @@ impl Run<'_> {
             bun_lint_unicorn::RULES,
             bun_lint_react::RULES,
             bun_lint_jest::RULES,
+            bun_lint_svelte::RULES,
             bun_lint_json::RULES,
             bun_lint_markdown::RULES,
         ])
@@ -1261,6 +1366,7 @@ impl Run<'_> {
         let broken_fixes = Guarded::new(Vec::new());
         let handed_back = Guarded::new(Vec::new());
         let (unread, needs_eslint) = (Guarded::new(Vec::new()), Guarded::new(Vec::new()));
+        let svelte = crate::svelte::Shared::default();
         let formatter =
             crate::fmt::ForRules::new(environment, options.bun_format_defaults.as_deref());
         let only = (options.only.as_ref()).map(|it| git::Files::read(it, environment, true));
@@ -1305,6 +1411,8 @@ impl Run<'_> {
             formatter: &formatter,
             inferred: inferred.as_ref(),
             timing: &timing,
+            svelte: &svelte,
+            environment,
         };
         if let Some(file) = &options.print_config {
             let file_name: &[u8] = match file.is_empty() {
