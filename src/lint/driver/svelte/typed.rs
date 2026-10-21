@@ -1,27 +1,27 @@
-//! The program of a component that types are checked in: the TypeScript that svelte-eslint-parser 1.9 hands to
-//! typescript-eslint (`parseTypeScriptInSvelte`), byte for byte but for the `export default` of the component at its end,
-//! which no import here sees. It is made in two steps, as there:
+//! A component's type-checked program: the TypeScript that svelte-eslint-parser 1.9 passes to typescript-eslint
+//! (`parseTypeScriptInSvelte`), byte for byte except for the component's `export default` at the end, which no import
+//! here sees. It's built in two steps, as there:
 //!
-//! - [`Lets`] is `ScriptsSourceCode` with what `ScriptLetContext` adds for the markup (`context/script-let.ts` and the
-//!   converters of `parser/converts`): the code of the scripts where it is, the rest of the component as white space, then
-//!   the code of the markup in the order in which it is converted, with the types that svelte-eslint-parser gives to event
-//!   handlers, to the values of components' attributes and to what `let:` declares, then the snippets at the top level and
-//!   the type parameters of `generics`.
-//! - [`Analysis`] of a first parse of that, and [`analyzed`] (`analyzeTypeScriptInSvelte`): the declarations of stores, of
-//!   `$$props` and of the runes in front of the scripts, the `$:` statements and the arguments of `$derived` in functions of
-//!   their own, the markup in a function.
+//! - [`Lets`] is `ScriptsSourceCode` plus what `ScriptLetContext` adds for the markup (`context/script-let.ts` and the
+//!   converters in `parser/converts`): the scripts' code in place, the rest of the component as whitespace, then the
+//!   markup's code in conversion order, with the types svelte-eslint-parser gives to event handlers, to component
+//!   attribute values and to `let:` declarations, then the top-level snippets and the type parameters of `generics`.
+//! - [`Analysis`] of a first parse of that, and [`analyzed`] (`analyzeTypeScriptInSvelte`): the declarations of stores,
+//!   `$$props` and the runes before the scripts, the `$:` statements and `$derived` arguments in separate functions,
+//!   and the markup in a function.
 //!
-//! A component whose `lang` is JavaScript is checked as JavaScript (`getJavaScriptParserOptions`): JSDoc gives its types.
+//! A component whose `lang` is JavaScript is checked as JavaScript (`getJavaScriptParserOptions`), with types from
+//! JSDoc.
 //!
-//! Each piece of code is in it once, but not in the order of the component, and not on its line: a report is put back by
-//! offsets ([`Virtual::to_original`]), and the code of the component is linked to its nodes by the pieces of its range
-//! ([`View`](bun_lint::ast::view::View)). What is made up is glue, which rules do not see. The other rules see the program of
-//! [`lower`](super::lower), which is neither.
+//! Each piece of code appears once, but not in component order and not on its original line: a report is mapped back by
+//! offset ([`Virtual::to_original`]), and the component's code is linked to its nodes by the pieces of its range
+//! ([`View`](bun_lint::ast::view::View)). Synthesized code is glue, which rules don't see. The other rules see the
+//! program from [`lower`](super::lower), which is neither.
 //!
-//! Only the rules that [run where types are](bun_lint::rule::Meta::runs_where_types_are) run on it. What they report is
-//! merged with what the others report on the program of `lower` before the comments of the component are applied
-//! ([`TypedOutcome::Reports`]), for each text that a fix makes of the component. Where typescript-eslint would throw, ESLint
-//! runs them ([`TypedOutcome::Refused`]).
+//! Only the rules that [run where types are](bun_lint::rule::Meta::runs_where_types_are) run on it. Their reports are
+//! merged with the other rules' reports on the `lower` program before the component's comments are applied
+//! ([`TypedOutcome::Reports`]), for each text a fix produces from the component. If typescript-eslint would throw,
+//! ESLint runs them ([`TypedOutcome::Refused`]).
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -43,21 +43,21 @@ use bun_lint::span::Span;
 use bun_sema::resolve::ScriptKind;
 use std::sync::Arc;
 
-/// What the program of types of a component says.
+/// The outcome of a component's typed program.
 pub(crate) enum TypedOutcome {
-    /// What the rules that run there report, in the places of the component, before the comments are applied.
+    /// The reports of the rules that run there, in component positions, before the comments are applied.
     Reports(Vec<LintMessage>),
     /// A rule threw: the ordinary component failure path ends the run with this error.
     Thrown(Vec<u8>),
-    /// There is none here: the configuration names programs of its own, or one that the checker refuses, a project that does
-    /// not include the component, or no `extraFileExtensions` for components. ESLint runs those rules, and fails as
+    /// There's no native program: the config names its own programs, or one the checker rejects, a project that doesn't
+    /// include the component, or no `extraFileExtensions` for components. ESLint runs those rules, and fails the way
     /// typescript-eslint fails.
     Refused,
 }
 
-/// What a program of types is made of, before it is checked.
+/// The inputs of a typed program, before it's checked.
 pub(crate) enum Prepared {
-    /// The configuration makes none, or none of the rules that need it is on.
+    /// The config creates no program, or none of the rules that need one is on.
     Nothing,
     Refused,
     Program(Box<Program>),
@@ -67,7 +67,7 @@ pub(crate) struct Program {
     path: Vec<u8>,
     /// The component.
     text: Vec<u8>,
-    /// Its configuration, and that of the program, with the rules here.
+    /// Its config, and the program's config, with the native rules.
     base: Arc<ResolvedConfig>,
     config: Arc<ResolvedConfig>,
     summary: bun_lint::ast::svelte::Component,
@@ -79,16 +79,16 @@ pub(crate) struct Program {
 }
 
 impl Context<'_, '_> {
-    /// [`TypedOutcome`] of the component `text` at `path`, whose configuration is `base`: of [`Context::prefill_types_of`] if
-    /// that has checked it, else of the program that is made and checked now. `None`: there is none, so the rules that run where
-    /// types are run on the program that the other rules see.
+    /// The [`TypedOutcome`] for the component `text` at `path`, whose config is `base`: from
+    /// [`Context::prefill_types_of`] if that checked it, otherwise from a program built and checked now. `None` if
+    /// there's no program, so the rules that run where types are run on the program the other rules see.
     pub(crate) fn typed_of(
         &self,
         path: &[u8],
         text: &[u8],
         base: &Arc<ResolvedConfig>,
     ) -> Option<Arc<TypedOutcome>> {
-        // Without a program there is nothing to check, and no copy of the text to keep.
+        // Without a program there's nothing to check, and no copy of the text to keep.
         if !base.language.wants_types {
             return None;
         }
@@ -101,9 +101,10 @@ impl Context<'_, '_> {
         outcome
     }
 
-    /// Makes the programs of types of the components among `targets` that are linted here, where `wants_types` says that the
-    /// configuration asks for types, checks them at once, and keeps what they say for [`Context::typed_of`]. `for_each`: calls
-    /// the work with each index below a count, on the threads. The paths of those that are refused: ESLint lints them with types.
+    /// Builds the typed programs of the natively linted components in `targets` whose config asks for types (per
+    /// `wants_types`), checks them together, and keeps the outcomes for [`Context::typed_of`]. `for_each` calls the
+    /// work with each index below a count, on the threads. Returns the paths of the rejected ones, which ESLint lints
+    /// with types.
     pub(crate) fn prefill_types_of(
         &self,
         targets: &[crate::discover::Target],
@@ -139,7 +140,7 @@ impl Context<'_, '_> {
             prepared.lock().push((at, target.path.clone(), text, it));
         });
         let mut prepared = std::mem::take(&mut *prepared.lock());
-        // In the order of the files, whatever thread was first.
+        // In file order, whichever thread finished first.
         bun_lint::utils::sort::sort_by_key(&mut prepared, |it| it.0);
         let prepared = prepared
             .into_iter()
@@ -147,8 +148,8 @@ impl Context<'_, '_> {
         self.prefill_types(prepared.collect())
     }
 
-    /// Checks the programs of types of all `prepared`, each with the path and the text of its component, at once, and keeps
-    /// what they say for [`Context::typed_of`]. The paths of those that are refused.
+    /// Checks the typed programs of all of `prepared`, each with its component's path and text, together, and keeps the
+    /// outcomes for [`Context::typed_of`]. Returns the paths of the rejected ones.
     fn prefill_types(&self, prepared: Vec<(Vec<u8>, Vec<u8>, Prepared)>) -> Vec<Vec<u8>> {
         let (keys, prepared): (Vec<(Vec<u8>, Vec<u8>)>, Vec<Prepared>) = prepared
             .into_iter()
@@ -225,7 +226,7 @@ impl Context<'_, '_> {
         {
             return Prepared::Refused;
         }
-        // The component itself is refused then.
+        // Then the component itself is rejected.
         let Some(mut summary) = crate::svelte_summary::summarize(
             text,
             &parsed.text,
@@ -241,7 +242,7 @@ impl Context<'_, '_> {
         let Some(code) = Lets::code(text, &parsed, &tree, &dialect, is_svelte_5) else {
             return Prepared::Nothing;
         };
-        // What the code refers to that nothing declares: svelte-eslint-parser parses the program once without it first.
+        // The code's undeclared references: svelte-eslint-parser first parses the program once without them.
         let mut analysis = None;
         let how = How::parsed_as(ScriptKind::Ts);
         self.parse(path, &code.text.text, &config, &how, &mut |file| {
@@ -251,7 +252,7 @@ impl Context<'_, '_> {
         let Some(analysis) = analysis else {
             return Prepared::Refused;
         };
-        // `getJavaScriptParserOptions`: without a `lang` of TypeScript the program is JavaScript.
+        // `getJavaScriptParserOptions`: without a TypeScript `lang`, the program is JavaScript.
         let is_javascript = matches!(parsed.lang, None | Some(b"" | b"js" | b"javascript"));
         let lowered = analyzed(&code, &analysis, &dialect, is_javascript);
         Prepared::Program(Box::new(Program {
@@ -268,7 +269,7 @@ impl Context<'_, '_> {
         }))
     }
 
-    /// Checks the programs of `prepared`, all at once, and lints each.
+    /// Checks the programs of `prepared` together, and lints each one.
     fn check_types(&self, prepared: &[Prepared]) -> Vec<Option<Arc<TypedOutcome>>> {
         let programs: Vec<&Program> = (prepared.iter())
             .filter_map(|it| match it {
@@ -313,8 +314,9 @@ impl Context<'_, '_> {
             .collect()
     }
 
-    /// Lints `file`, the program of types of `program`, with the rules that run where types are, and puts what they report where
-    /// it is in the component. Before the comments are applied: they are applied once what the others report is merged.
+    /// Lints `file`, the typed program of `program`, with the rules that run where types are, and maps their reports to
+    /// component positions. That's before the comments are applied, which happens once the other rules' reports are
+    /// merged.
     fn lint_types<'f>(&self, program: &Program, file: &'f File<'f>) -> ComponentResult {
         let base = self.lint_options();
         let runs_here = |id: &RuleId| matches!(id, RuleId::Known(meta) | RuleId::Named(meta, _) if meta.runs_where_types_are());
@@ -348,8 +350,8 @@ impl Context<'_, '_> {
     }
 }
 
-/// svelte-eslint-parser's `UniqueIdGenerator`: `$_` and the base with a `_` for each UTF-16 unit that is no word character,
-/// and a number that grows with each name, until the name is in none of the texts.
+/// svelte-eslint-parser's `UniqueIdGenerator`: `$_` plus the base with a `_` for each UTF-16 unit that isn't a word
+/// character, plus a number that grows with each name, until the name is in none of the texts.
 #[derive(Default)]
 struct Unique {
     seq: u32,
@@ -357,7 +359,7 @@ struct Unique {
 }
 
 impl Unique {
-    /// `is_in_texts`: whether a name is in the texts.
+    /// `is_in_texts` is true if a name is in the texts.
     fn generate(&mut self, base: &[u8], is_in_texts: &dyn Fn(&[u8]) -> bool) -> Vec<u8> {
         let mut stem = b"$_".to_vec();
         let mut at = 0;
@@ -381,12 +383,12 @@ impl Unique {
     }
 }
 
-/// Whether `needle` is in the text that `pieces` make one after the other, without making that text.
+/// True if `needle` is in the concatenation of `pieces`, without building it.
 fn is_in_pieces(pieces: &[&[u8]], needle: &[u8]) -> bool {
     if pieces.iter().any(|it| strings::contains(it, needle)) {
         return true;
     }
-    // What goes over the end of a piece is in the bytes around that end.
+    // A match that crosses the end of a piece lies in the bytes around that end.
     let reach = needle.len().saturating_sub(1);
     if reach == 0 {
         return false;
@@ -411,7 +413,7 @@ fn is_in_pieces(pieces: &[&[u8]], needle: &[u8]) -> bool {
     false
 }
 
-/// How many bytes the character of UTF-8 that starts with `byte` has. A byte that starts none counts as one.
+/// The length of the UTF-8 character that starts with `byte`. A byte that doesn't start a character counts as one.
 fn utf8_length(byte: u8) -> usize {
     match byte {
         0xF0..=0xF7 => 4,
@@ -421,17 +423,17 @@ fn utf8_length(byte: u8) -> usize {
     }
 }
 
-/// The text of the scripts and of the markup that svelte-eslint-parser analyzes (`getCurrentVirtualCodeInfo`): `script`, then
-/// `render`, then `rootScope`, whose lengths are given.
+/// The text of the scripts and markup that svelte-eslint-parser analyzes (`getCurrentVirtualCodeInfo`): `script`, then
+/// `render`, then `rootScope`, with their lengths.
 pub(crate) struct Code {
     text: Virtual,
     script: u32,
     render: u32,
-    /// The types of the names of the `<slot>` elements, in the order in which they are converted: `None` for `"default"`.
+    /// The types of the `<slot>` elements' names, in conversion order. `None` for `"default"`.
     slots: Vec<Option<Vec<u8>>>,
 }
 
-/// Which of svelte-eslint-parser's strings `ScriptsSourceCode.addLet` writes to.
+/// The svelte-eslint-parser string that `ScriptsSourceCode.addLet` writes to.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum LetKind {
     Render,
@@ -439,10 +441,10 @@ enum LetKind {
     Generics,
 }
 
-/// How deep elements and blocks can be inside each other: [`super::DEEPEST`].
+/// The maximum nesting depth of elements and blocks: [`super::DEEPEST`].
 const DEEPEST: u32 = super::DEEPEST;
 
-/// What an element is to svelte-eslint-parser: `kind` of a `SvelteElement`.
+/// An element's kind to svelte-eslint-parser: a `SvelteElement`'s `kind`.
 #[derive(Copy, Clone, PartialEq, Eq)]
 enum Of {
     Html,
@@ -462,27 +464,27 @@ impl Of {
     }
 }
 
-/// svelte-eslint-parser's `ScriptsSourceCode` and `ScriptLetContext`, for a component that is TypeScript to it.
+/// svelte-eslint-parser's `ScriptsSourceCode` and `ScriptLetContext`, for a component it treats as TypeScript.
 struct Lets<'t, 'a> {
     text: &'t [u8],
-    /// What the names of the tree are in.
+    /// The text the tree's names point into.
     parsed: &'t [u8],
     tree: &'t Tree<'a>,
     /// `svelteVersion.gte(5)`
     is_svelte_5: bool,
-    /// `raw`: the code of the scripts where it is, the rest as white space.
+    /// `raw`: the scripts' code in place, and the rest as whitespace.
     raw: Virtual,
     /// The length of `trimmedRaw`.
     trimmed: u32,
     /// `_appendScriptLets`: `beforeSpaces`, `render`, `snippet`, `generics`, once a script-let is written.
     appended: Option<[Virtual; 4]>,
     kind: LetKind,
-    /// What `closeScope` writes, the kind that it writes to, and the kind around it.
+    /// What `closeScope` writes, the kind it writes to, and the enclosing kind.
     closers: Vec<(&'static [u8], LetKind, LetKind)>,
     unique: Unique,
-    /// The elements around what is converted, the innermost last.
+    /// The elements enclosing what's being converted, innermost last.
     elements: Vec<(Of, &'a [u8])>,
-    /// `ctx.slots`: the types of the names of the `<slot>` elements, in the order in which they are converted.
+    /// `ctx.slots`: the types of the `<slot>` elements' names, in conversion order.
     slots: Vec<Option<Vec<u8>>>,
     depth: u32,
     stack: bun_core::StackCheck,
@@ -490,8 +492,8 @@ struct Lets<'t, 'a> {
 }
 
 impl<'t, 'a> Lets<'t, 'a> {
-    /// The code of the component `text`, which svelte-eslint-parser reads with the parser of TypeScript. `None`: it is nested
-    /// too deeply.
+    /// The code of the component `text`, which svelte-eslint-parser reads with TypeScript's parser. `None` if it's
+    /// nested too deeply.
     fn code(
         text: &'t [u8],
         parsed: &'t Parsed<'_>,
@@ -559,7 +561,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         })
     }
 
-    /// The text of the script-lets of `kind`, made where the first is written (`addLet`).
+    /// The text of the script-lets of `kind`, created where the first one is written (`addLet`).
     fn lets_of(&mut self, kind: LetKind) -> &mut Virtual {
         if self.appended.is_none() {
             let original_len = self.text.len() as u32;
@@ -568,7 +570,7 @@ impl<'t, 'a> Lets<'t, 'a> {
                 ..Virtual::default()
             };
             let mut before_spaces = empty();
-            // `raw.slice(trimmedRaw.length + 2)`: two UTF-16 units behind the code.
+            // `raw.slice(trimmedRaw.length + 2)`: two UTF-16 units after the code.
             let mut at = self.trimmed as usize;
             for _ in 0..2 {
                 at += self.raw.text.get(at).map_or(0, |it| utf8_length(*it));
@@ -600,7 +602,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         self.lets_of(kind).push(Piece::Original, bytes, start);
     }
 
-    /// `generateUniqueId` over the component and `getCurrentVirtualCode`, the pieces of which are searched one by one.
+    /// `generateUniqueId` over the component and `getCurrentVirtualCode`, whose pieces are searched one by one.
     fn unique_id(&mut self, base: &[u8]) -> Vec<u8> {
         let raw = &self.raw.text[..];
         let current: [&[u8]; 6] = match &self.appended {
@@ -635,8 +637,8 @@ impl<'t, 'a> Lets<'t, 'a> {
         self.code_of(start, end, typing);
     }
 
-    /// `getNodeRange` of an expression of the markup: with its leading comments, and the comments behind it, which Svelte gives
-    /// to the expression of a tag. Behind a parenthesis the range is the expression alone.
+    /// `getNodeRange` of a markup expression: including its leading comments and the comments after it, which Svelte
+    /// attaches to a tag's expression. After a parenthesis the range is just the expression.
     fn range(&self, e: Expression) -> (u32, u32) {
         let behind = self
             .text
@@ -664,14 +666,14 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `(name);` for a name of the markup.
+    /// `(name);` for a markup name.
     fn name(&mut self, name: &[u8]) {
         if let Some(span) = ast::span_in(self.parsed, name) {
             self.code_of(span.start, span.end, None);
         }
     }
 
-    /// `nestBlock`: `{`, or a function whose parameters are `params`, each with its range and its type.
+    /// `nestBlock`: `{`, or a function whose parameters are `params`, each with its range and type.
     fn nest_block(&mut self, mut params: Vec<(u32, u32, Vec<u8>)>, at: u32) {
         if params.is_empty() {
             self.glue(b"{", at);
@@ -709,7 +711,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `addGenericTypeAliasDeclaration` for each type parameter of `generics` (`getTypeParameterRanges`), as it is written.
+    /// `addGenericTypeAliasDeclaration` for each type parameter of `generics` (`getTypeParameterRanges`), as written.
     fn generics(&mut self, generics: &super::GenericsSyntax) {
         let text = self.text;
         for parameter in &generics.parameters {
@@ -770,7 +772,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `at_top`: a node at the top level of the component.
+    /// `at_top` is true for a node at the component's top level.
     fn node(&mut self, id: Id, at_top: bool) {
         let nests = matches!(
             self.tree[id].kind,
@@ -796,7 +798,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `convertChildren` of one node.
+    /// `convertChildren` for one node.
     fn convert(&mut self, id: Id, at_top: bool) {
         let tree = self.tree;
         let start = tree[id].start;
@@ -937,7 +939,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `convertIfBlock`: `if(test){..}`, and `else ` with the block of the alternate or the `{:else if}` in it.
+    /// `convertIfBlock`: `if(test){..}`, and `else ` with the alternate's block or the `{:else if}` inside it.
     fn if_block(
         &mut self,
         test: Expression,
@@ -981,9 +983,9 @@ impl<'t, 'a> Lets<'t, 'a> {
         self.close_scope(at);
     }
 
-    /// The type of the value of an `{:then}` of `expression`, whose pattern is at `pattern`: the literal itself, or what a
-    /// promise of the type of the expression resolves to, of a copy of it where it is no name or the pattern has that name. The
-    /// declarations that the type needs are written first.
+    /// The type of the value of an `{:then}` for `expression`, whose pattern is at `pattern`: the literal itself, or
+    /// what a promise of the expression's type resolves to, using a copy of the expression if it isn't a name or the
+    /// pattern has that name. The declarations the type needs are written first.
     fn await_value(&mut self, expression: Expression, pattern: ast::Span) -> Vec<u8> {
         let written = expression.span.of(self.text).to_vec();
         if matches!(
@@ -1085,7 +1087,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `processThisAttribute`: the expression of `this`, unless it is a string that is not in braces.
+    /// `processThisAttribute`: the expression of `this`, unless it's a string without braces.
     fn this(&mut self, this: Id) {
         let tree = self.tree;
         let Kind::Attribute { value, .. } = &tree[this].kind else {
@@ -1103,8 +1105,8 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// The type of the name that the `<slot>` `element` gives in `$$slots`, as `analyzeDollarDollarVariables` writes it.
-    /// `None`: `"default"`.
+    /// The type of the name that the `<slot>` `element` contributes to `$$slots`, as `analyzeDollarDollarVariables`
+    /// writes it. `None` for `"default"`.
     fn slot_name(&self, element: &ast::Element<'a>) -> Option<Vec<u8>> {
         let tree = self.tree;
         let value = element
@@ -1158,7 +1160,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `buildLetDirectiveType` of `let:name` on `element`.
+    /// `buildLetDirectiveType` for `let:name` on `element`.
     fn let_type(&self, element: &ast::Element<'a>, name: &[u8]) -> Vec<u8> {
         let tree = self.tree;
         let any = || b"any".to_vec();
@@ -1208,7 +1210,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         typing
     }
 
-    /// `convertAttributes` of one attribute of an element that is `of` to svelte-eslint-parser, named `element`.
+    /// `convertAttributes` for one attribute of an element named `element`, whose svelte-eslint-parser kind is `of`.
     fn attribute(&mut self, id: Id, of: Of, element: &[u8]) {
         let tree = self.tree;
         let node = &tree[id];
@@ -1217,8 +1219,8 @@ impl<'t, 'a> Lets<'t, 'a> {
                 let is_shorthand = matches!(value, Value::Tag(_))
                     && self.text.get(node.start as usize) == Some(&b'{')
                     && self.text.get(node.end.saturating_sub(1) as usize) == Some(&b'}');
-                // `addObjectShorthandProperty` writes `({a});`. The name alone has the same type, and is what the component's
-                // key and value are linked to.
+                // `addObjectShorthandProperty` writes `({a});`. The name alone has the same type, and is what the
+                // component's key and value link to.
                 if is_shorthand {
                     if let Some(key) = ast::span_in(self.parsed, name) {
                         self.code_of(key.start, key.end, None);
@@ -1303,7 +1305,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         }
     }
 
-    /// `buildAttributeType`: of the value of `name` on an element.
+    /// `buildAttributeType`: the type of the value of `name` on an element.
     fn attribute_type(&self, of: Of, element: &[u8], name: &[u8]) -> Option<Vec<u8>> {
         if self.is_svelte_5
             && of == Of::Html
@@ -1337,7 +1339,7 @@ impl<'t, 'a> Lets<'t, 'a> {
         ))
     }
 
-    /// `buildEventHandlerType`: of a handler of `event` on an element.
+    /// `buildEventHandlerType`: the type of a handler for `event` on an element.
     fn event_handler_type(&self, of: Of, element: &[u8], event: &[u8]) -> Vec<u8> {
         let quoted = [b"'", event, b"'"].concat();
         let native_event = conditional(
@@ -1407,7 +1409,7 @@ fn conditional(check: &[u8], extends: &[u8], yes: &[u8], no: &[u8]) -> Vec<u8> {
     [check, b" extends ", extends, b"?(", yes, b"):(", no, b")"].concat()
 }
 
-/// `getTokenIndex`: where `token` is from `start` on, before `end`, outside of comments.
+/// `getTokenIndex`: the position of `token` from `start` on, before `end`, outside comments.
 fn token_index(text: &[u8], token: &[u8], start: u32, end: u32) -> Option<u32> {
     let mut at = start as usize;
     while at < end as usize {
@@ -1428,8 +1430,8 @@ fn token_index(text: &[u8], token: &[u8], start: u32, end: u32) -> Option<u32> {
     None
 }
 
-/// `ScriptsSourceCode.raw`: the code of the scripts at the top level where it is, and every other character of `text` as a
-/// space for each of its UTF-16 units, but line breaks.
+/// `ScriptsSourceCode.raw`: the top-level scripts' code in place, and every other character of `text` as one space per
+/// UTF-16 unit, except line breaks.
 fn raw_scripts(text: &[u8], parsed: &Parsed<'_>, tree: &Tree<'_>) -> Virtual {
     let mut raw = Virtual {
         original_len: text.len() as u32,
@@ -1474,7 +1476,7 @@ fn raw_scripts(text: &[u8], parsed: &Parsed<'_>, tree: &Tree<'_>) -> Virtual {
 }
 
 impl Virtual {
-    /// `other` behind what is here.
+    /// Appends `other`.
     fn append(&mut self, other: Virtual) {
         let base = self.text.len() as u32;
         self.text.extend_from_slice(&other.text);
@@ -1485,7 +1487,7 @@ impl Virtual {
             }));
     }
 
-    /// What is from `start` to `end` here, behind what is in `out`, with where each piece of it is from.
+    /// Appends the text from `start` to `end` to `out`, with each piece's source.
     fn copy_into(&self, start: u32, end: u32, out: &mut Virtual) {
         let first = self.segments.partition_point(|it| it.end() <= start);
         for segment in self.segments.get(first..).unwrap_or_default() {
@@ -1503,35 +1505,35 @@ impl Virtual {
 }
 
 /// What svelte-eslint-parser finds in a first parse of the [`Code`], and declares or rewrites for it
-/// (`analyzeTypeScriptInSvelte`). In the places of the code.
+/// (`analyzeTypeScriptInSvelte`). Positions are in the code.
 pub(crate) struct Analysis {
-    /// How much white space the code of the scripts starts with: what the declarations are written behind.
+    /// The length of the whitespace the scripts' code starts with, after which the declarations are written.
     leading: u32,
-    /// `$x` that nothing declares, in the order in which they are first referred to: `analyzeStoreReferenceNames`.
+    /// Undeclared `$x` names, in order of first reference: `analyzeStoreReferenceNames`.
     stores: Vec<Vec<u8>>,
-    /// Of `$$slots`, `$$props`, `$$restProps` and the runes, those that the code refers to and nothing declares.
+    /// The ones among `$$slots`, `$$props`, `$$restProps` and the runes that the code references and nothing declares.
     globals: Vec<&'static str>,
-    /// The `$:` statements at the top level, and the calls of `$derived`.
+    /// The top-level `$:` statements, and the `$derived` calls.
     transforms: Vec<Transform>,
-    /// A statement at the top level is an `ExportNamedDeclaration` or an `ExportDefaultDeclaration`.
+    /// True if a top-level statement is an `ExportNamedDeclaration` or an `ExportDefaultDeclaration`.
     has_export: bool,
 }
 
-/// A rewrite of `analyzeReactiveScopes` or of `analyzeDollarDerivedScopes`.
+/// A rewrite by `analyzeReactiveScopes` or `analyzeDollarDerivedScopes`.
 #[derive(Clone)]
 enum Transform {
-    /// `$: left = right`, where `left` names what nothing declares: `transformForDeclareReactiveVar`.
+    /// `$: left = right`, where `left` names an undeclared variable: `transformForDeclareReactiveVar`.
     Declares {
         statement: Span,
         expression: Span,
         left: Span,
         right: Span,
-        /// The `(` in front of the expression, the `=`, and the `)` behind it.
+        /// The `(` before the expression, the `=`, and the `)` after it.
         opening: Vec<u32>,
         equals: Option<u32>,
         closing: Vec<u32>,
     },
-    /// Any other `$:` statement, of whose body a function is made: `transformForReactiveStatement`.
+    /// Any other `$:` statement, whose body becomes a function: `transformForReactiveStatement`.
     Wraps { statement: Span, body: Span },
     /// `$derived(argument)`: `transformForDollarDerived`.
     Derived { call: Span, argument: Span },
@@ -1548,14 +1550,14 @@ impl Transform {
     }
 }
 
-/// What svelte-eslint-parser declares for each of [`SVELTE_GLOBALS`] but `$$slots`, in its order.
+/// svelte-eslint-parser's declarations for each of [`SVELTE_GLOBALS`] except `$$slots`, in its order.
 const SVELTE_GLOBAL_DECLARATIONS: [&str; 3] = [
     "",
     "declare let $$props: { [index: string]: any };",
     "declare let $$restProps: { [index: string]: any };",
 ];
 
-/// What svelte-eslint-parser declares for each of [`RUNES`], in its order.
+/// svelte-eslint-parser's declarations for each of [`RUNES`], in its order.
 const RUNE_DECLARATIONS: [&str; 7] = [
     "declare function $state<T>(initial: T): T;declare function $state<T>(): T | undefined;declare namespace $state { export function eager<T>(value: T): T }declare namespace $state { export function raw<T>(initial: T): T; }declare namespace $state { export function raw<T>(): T | undefined; }declare namespace $state { export function snapshot<T>(state: T): T; }",
     "declare function $derived<T>(expression: T): T;declare namespace $derived { export function by<T>(fn: () => T): T; }",
@@ -1567,7 +1569,7 @@ const RUNE_DECLARATIONS: [&str; 7] = [
 ];
 
 impl Analysis {
-    /// Of `file`, the first parse of `code`.
+    /// The analysis of `file`, the first parse of `code`.
     fn of<'f>(file: &'f File<'f>, code: &Code, dialect: &Dialect) -> Analysis {
         let text = &code.text.text;
         let script = text.get(..code.script as usize).unwrap_or_default();
@@ -1674,8 +1676,8 @@ impl Analysis {
     }
 }
 
-/// Where each `byte` is from `start` to `end` of `text`, outside of comments: the parentheses and the `=` around an
-/// assignment, which is all that is there besides white space and comments.
+/// The positions of each `byte` from `start` to `end` in `text`, outside comments: the parentheses and the `=` around
+/// an assignment, which is all there is besides whitespace and comments.
 fn positions_of(text: &[u8], byte: u8, start: u32, end: u32) -> Vec<u32> {
     let mut found = Vec::new();
     let mut at = start as usize;
@@ -1697,7 +1699,7 @@ fn positions_of(text: &[u8], byte: u8, start: u32, end: u32) -> Vec<u32> {
     found
 }
 
-/// `VirtualTypeScriptContext`: what is made of the [`Code`], piece by piece.
+/// `VirtualTypeScriptContext`: the program built from the [`Code`], piece by piece.
 struct Ts<'c> {
     code: &'c Virtual,
     out: Virtual,
@@ -1728,7 +1730,7 @@ impl Ts<'_> {
         self.unique.generate(base, &is_in_texts)
     }
 
-    /// `applyTransforms`: in the order of the code, and none that starts in the last one.
+    /// `applyTransforms`: in code order, skipping any that starts before the previous one ends.
     fn apply(&mut self, mut transforms: Vec<Transform>) {
         bun_lint::utils::sort::sort_by_key(&mut transforms, |it| it.node().start);
         let mut offset = 0;
@@ -1813,8 +1815,8 @@ impl Ts<'_> {
     }
 }
 
-/// The program of `code` with what `analysis` says (`analyzeTypeScriptInSvelte`), without the `export default` of the
-/// component. `is_javascript`: the `lang` of the scripts is JavaScript.
+/// The program for `code` with the changes `analysis` asks for (`analyzeTypeScriptInSvelte`), without the component's
+/// `export default`. `is_javascript` is true if the scripts' `lang` is JavaScript.
 fn analyzed(code: &Code, analysis: &Analysis, dialect: &Dialect, is_javascript: bool) -> Virtual {
     let mut ts = Ts {
         code: &code.text,
@@ -1871,7 +1873,7 @@ fn analyzed(code: &Code, analysis: &Analysis, dialect: &Dialect, is_javascript: 
         }
     }
     if is_javascript {
-        // Leading JSDoc stays with the declaration that it is written on.
+        // Leading JSDoc stays with the declaration it's written on.
         ts.glue(b"\n");
     }
     let (script, render) = (code.script, code.script + code.render);
@@ -1902,7 +1904,7 @@ fn analyzed(code: &Code, analysis: &Analysis, dialect: &Dialect, is_javascript: 
     ts.out
 }
 
-/// The type of the names of `$$slots`: each `<slot name>` says one, in the order of the markup.
+/// The type of the `$$slots` names: one per `<slot name>`, in markup order.
 fn slot_names(names: &[Option<Vec<u8>>]) -> bstr::BString {
     let mut all: Vec<Vec<u8>> = Vec::new();
     for name in names {
@@ -1917,7 +1919,7 @@ fn slot_names(names: &[Option<Vec<u8>>]) -> bstr::BString {
     }
 }
 
-/// Whether the pattern `text` declares `name` (`hasIdentifierFor`), as far as its words tell.
+/// True if the pattern `text` declares `name` (`hasIdentifierFor`), as far as its words tell.
 fn has_name(text: &[u8], name: &[u8]) -> bool {
     let is_part =
         |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80;
@@ -1938,7 +1940,7 @@ fn has_name(text: &[u8], name: &[u8]) -> bool {
     false
 }
 
-/// `lint`, as what lints any file of a program.
+/// Returns `lint` typed as a function that lints any file of a program.
 fn for_files<F: for<'f> Fn(&'f File<'f>) -> ComponentResult>(lint: F) -> F {
     lint
 }

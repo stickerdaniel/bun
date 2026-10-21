@@ -301,7 +301,7 @@ struct How<'h> {
     atoms: &'h dyn Intern,
     /// Allocations shared by all files, freed when the run ends.
     memory: &'h Session,
-    /// It is parsed as the linter parses a file in these options, not as the formatter does.
+    /// It's parsed the way the linter parses a file with these options, not the way the formatter does.
     linted: Option<&'h LanguageOptions>,
 }
 
@@ -540,7 +540,7 @@ fn parse_code(
     with_file(&how, code.text, |file, _, _| then(file));
 }
 
-/// Parses `text` as the file at `path` is parsed for rules in `language`, and calls `then` with the file.
+/// Parses `text` the way rules see the file at `path` in `language`, and calls `then` with the file.
 pub(crate) fn parse_as_linted(
     path: &[u8],
     text: &[u8],

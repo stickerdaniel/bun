@@ -35,11 +35,11 @@ function serializeLanguageOptions({ parser, parserOptions, ...rest }) {
   return out;
 }
 
-// The parsers by the `lang` of a script, as svelte-eslint-parser takes them in `parserOptions.parser`, which has them as they
-// are: JSON cannot say what a module namespace is. Of an object, what `objectId` reads, which the options merge into the
-// parser of an earlier object: `{ name, version, meta: { name, version } }` without what is `undefined`, and `false` for
-// what is neither a string nor `null`. `null` for a parser that is no object. An `undefined` one is left out: the parser
-// before it stays.
+// The parsers keyed by a script's `lang`, as svelte-eslint-parser reads them from `parserOptions.parser`, which holds
+// them as is because JSON can't represent a module namespace. For an object, the fields `objectId` reads, which the
+// options merge into the parser of an earlier object: `{ name, version, meta: { name, version } }` without the
+// `undefined` ones, and `false` for anything that's neither a string nor `null`. `null` for a parser that isn't an
+// object. An `undefined` parser is left out, so the previous one stays.
 function parserMetadata(parsers) {
   const isObject = value => value !== null && typeof value === "object";
   const given = (object, keys) =>

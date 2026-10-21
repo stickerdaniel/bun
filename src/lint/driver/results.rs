@@ -47,8 +47,8 @@ pub(crate) struct Linted {
     pub(crate) config: Arc<ResolvedConfig>,
     /// [`FileResult::text`] is ESLint's `source`.
     pub(crate) has_source: bool,
-    /// Of a component that is linted here: what its configuration was loaded from, to lint it again as the first time, where
-    /// ESLint lints it.
+    /// For a natively linted component, the source its config was loaded from, so it can be linted again the same way
+    /// as the first time if ESLint lints it.
     pub(crate) loaded: Option<Arc<Loaded>>,
 }
 

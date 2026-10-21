@@ -1,19 +1,19 @@
-//! Lints a component of Svelte with the rules here, where svelte-eslint-parser is configured for it.
+//! Lints a Svelte component with the native rules, where the config sets up svelte-eslint-parser for it.
 //!
-//! The component is lowered to one program ([`lower`]). Every byte of the component is in it once, in order: as code (the
-//! scripts, the expressions, the patterns and some names of the markup) or inside a block comment (the rest of the markup and
-//! the style sheet). Code that is made up, the glue, goes between them and has no line break, so a line of the program is
-//! the same line of the component. A template expression becomes the argument of a call of a helper that nothing declares,
-//! whose name the component has nowhere, a block becomes a block or a callback whose parameters are what the block declares,
-//! and a snippet becomes a function. What svelte-eslint-parser adds to the scopes that the code alone does not have is more
-//! glue at the end, with copies of names of the component (stores, the variables of `$:`), the parameters of generics, or
-//! references that the view adds (props, snippets that are given to components).
+//! The component is lowered to one program ([`lower`]). Every byte of the component appears in it exactly once, in
+//! order: as code (the scripts, the expressions, the patterns and some markup names) or inside a block comment (the
+//! rest of the markup and the style sheet). Synthesized code, the glue, goes between them and has no line breaks, so
+//! each line of the program is the same line of the component. A template expression becomes the argument of a call to
+//! an undeclared helper whose name appears nowhere in the component, a block becomes a block or a callback whose
+//! parameters are the block's declarations, and a snippet becomes a function. Scope entries that svelte-eslint-parser
+//! adds beyond what the code alone has go in more glue at the end, with copies of component names (stores, `$:`
+//! variables), the generics' type parameters, or references the view adds (props, snippets passed to components).
 //!
-//! Rules see the program through its [`View`]: no node that starts in glue, no token and no comment of glue, the markup as
-//! tokens of svelte-eslint-parser, and the references repaired the way svelte-eslint-parser repairs them. What the rules
-//! report about glue all the same is dropped before the comments of the file are applied ([`Virtual::is_synthetic`]), and
-//! the rest is put back where it is in the component ([`Virtual::to_original`]). A fix that changes glue is dropped, but for
-//! one that removes what is written around it.
+//! Rules see the program through its [`View`]: no node that starts in glue, no glue tokens or comments, the markup as
+//! svelte-eslint-parser's tokens, and references repaired the way svelte-eslint-parser repairs them. Reports about glue
+//! are still dropped before the file's comments are applied ([`Virtual::is_synthetic`]), and the rest are mapped back
+//! to their place in the component ([`Virtual::to_original`]). A fix that changes glue is dropped, unless it removes
+//! the code around the glue.
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -57,32 +57,31 @@ use std::sync::{Arc, OnceLock};
 mod typed;
 pub(crate) use typed::TypedOutcome;
 
-/// What all files of a run share about components.
+/// Component state shared by all files in a run.
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// The configurations of the programs: of each configuration of components, with TypeScript or not, in runes mode
-    /// or not.
+    /// The program configs: one per component config, with or without TypeScript, in runes mode or not.
     configs: Guarded<Vec<Derived>>,
-    /// Of each configuration of components, the rules that only ESLint runs on them.
+    /// For each component config, the rules that only ESLint runs on components.
     residuals: Guarded<Vec<(Arc<ResolvedConfig>, Option<Arc<Residual>>)>>,
-    /// Of each configuration of `.svelte.js` and `.svelte.ts` files, that with the runes as globals.
+    /// For each config of `.svelte.js` and `.svelte.ts` files, the same config with the runes as globals.
     scripts: Guarded<Vec<(Arc<ResolvedConfig>, Arc<ResolvedConfig>)>>,
-    /// Of each of those, the rules that only ESLint runs on such files.
+    /// For each of those, the rules that only ESLint runs on such files.
     script_residuals: Guarded<Vec<(Arc<ResolvedConfig>, Option<Arc<Residual>>)>>,
-    /// Of each configuration of components, that with the [rules here](native_for) in the place of those of eslint-plugin-svelte,
-    /// and their names.
+    /// For each component config, the config with the [native rules](native_for) replacing eslint-plugin-svelte's, and
+    /// their names.
     with_natives: Guarded<Vec<(Arc<ResolvedConfig>, Arc<ResolvedConfig>, Vec<Box<[u8]>>)>>,
     contexts: crate::svelte_context::Contexts,
-    /// `bun lint --run-eslint-tests --svelte-plugin=<module>`: the module of eslint-plugin-svelte where a configuration has
-    /// none, whose `svelte/compiler` the cases of a rule that compiles a component were recorded with.
+    /// `bun lint --run-eslint-tests --svelte-plugin=<module>`: the eslint-plugin-svelte module to use where a config
+    /// has none. The cases of rules that compile a component were recorded with its `svelte/compiler`.
     plugin_for_tests: Option<Vec<u8>>,
-    /// What the program of types of each component said, by its path, for each text of it: [`Context::typed_of`].
+    /// Each component's typed program outcome, by path and then by text. See [`Context::typed_of`].
     typed_programs:
         Guarded<bun_sema::util::FxHashMap<Vec<u8>, Vec<(Vec<u8>, Option<Arc<TypedOutcome>>)>>>,
 }
 
 impl Shared {
-    /// What [`Context::typed_of`] found for the component `text` at `path`, if it has looked.
+    /// The outcome [`Context::typed_of`] found for the component `text` at `path`, if it has looked.
     fn typed_found(&self, path: &[u8], text: &[u8]) -> Option<Option<Arc<TypedOutcome>>> {
         let all = self.typed_programs.lock();
         let texts = all.get(path)?;
@@ -98,38 +97,42 @@ impl Shared {
     }
 }
 
-/// The rules that are on for components, or that a comment of one turns on, and that only ESLint runs on them: those of
-/// JavaScript plugins, and those here that need types, which the program of a component does not have. Where it runs one of
-/// them on a component, it runs every rule of a JavaScript plugin there: it makes all rules before it calls a listener.
+/// The rules that are on for components, or that a component's comment turns on, and that only ESLint runs on them:
+/// JavaScript plugin rules, and the native rules that need types, which a component's program doesn't have. If ESLint
+/// runs one of them on a component, it runs every JavaScript plugin rule there, because it creates all rules before
+/// calling any listener.
 pub(crate) struct Residual {
     /// Their names, sorted.
     names: Vec<Box<[u8]>>,
-    /// One of them reads types or [may](may_read_types), so ESLint's parser has to make a program of TypeScript for them.
+    /// True if one of them reads types or [may](may_read_types), so ESLint's parser has to create a TypeScript program
+    /// for them.
     pub(crate) is_typed: bool,
 }
 
 impl Residual {
-    /// Of the components that `config` is for, if it has such rules. The rules of eslint-plugin-svelte that are
-    /// [here](native_for) are not among them, and those that [run in the host](runs_in_host) only beside another one.
+    /// The residual for the components `config` applies to, if it has such rules. It excludes the eslint-plugin-svelte
+    /// rules that are [native](native_for), and includes the ones that [run in the host](runs_in_host) only alongside
+    /// another one.
     pub(crate) fn of(config: &ResolvedConfig) -> Option<Residual> {
         let of = Residual::with(config, true)?;
         Some(Residual::with_hosted(Some(&of), config))
     }
 
-    /// `of`, with the rules that [run in the host](runs_in_host) on the components of `config`: where ESLint runs a rule on a
-    /// component, it runs all of them.
+    /// `of`, plus the rules that [run in the host](runs_in_host) on the components of `config`: when ESLint runs one
+    /// rule on a component, it runs all of them.
     pub(crate) fn with_hosted(of: Option<&Residual>, config: &ResolvedConfig) -> Residual {
         Residual::and(of, config, hosted_in(config).map(|it| &it.configured.rule))
     }
 
-    /// Of the `.svelte.js` and `.svelte.ts` files that `config` is for: the rules of JavaScript plugins, which are given what
-    /// only svelte-eslint-parser has. Those here run on the program here, which has types where the configuration wants them.
+    /// The residual for the `.svelte.js` and `.svelte.ts` files `config` applies to: the JavaScript plugin rules, which
+    /// get what only svelte-eslint-parser provides. The native rules run on the native program, which has types where
+    /// the config asks for them.
     pub(crate) fn of_script(config: &ResolvedConfig) -> Option<Residual> {
         Residual::with(config, false)
     }
 
-    /// `of_components`: the rules here that need types are among them, and those of eslint-plugin-svelte that are here are
-    /// not.
+    /// With `of_components`, the native rules that need types are included and the native eslint-plugin-svelte rules
+    /// aren't.
     fn with(config: &ResolvedConfig, of_components: bool) -> Option<Residual> {
         let mut on = (config.js_rules.iter()).filter(|it| {
             let rule = &it.configured.rule;
@@ -163,9 +166,9 @@ impl Residual {
         &self.names
     }
 
-    /// `of`, with the rules of eslint-plugin-svelte that are on in `config` and that the rules here that
-    /// [run where types are](bun_lint::rule::Meta::runs_where_types_are) answer for: ESLint runs them on a component whose
-    /// program of types is [refused](TypedOutcome::Refused).
+    /// `of`, plus the eslint-plugin-svelte rules that are on in `config` and that the native rules which [run where
+    /// types are](bun_lint::rule::Meta::runs_where_types_are) replace. ESLint runs them on a component whose typed
+    /// program is [rejected](TypedOutcome::Refused).
     fn with_typed(of: Option<Arc<Residual>>, config: &ResolvedConfig) -> Option<Arc<Residual>> {
         let typed = (config.js_rules.iter()).filter(|it| {
             let native = native_for(config, &it.configured.rule);
@@ -188,9 +191,9 @@ impl Residual {
         self.names.binary_search_by(|it| (**it).cmp(name)).is_ok()
     }
 
-    /// `of`, the residual of `config`, with the rules of JavaScript plugins that are off there and that a comment of `text`
-    /// turns on: ESLint runs those on the file too. `allows`: comments configure rules (`--no-inline-config` is not given).
-    /// `of_components`: see [`Residual::with`].
+    /// `of`, the residual of `config`, plus the JavaScript plugin rules that are off there and that a comment in `text`
+    /// turns on, because ESLint runs those on the file too. `allows` is true if comments can configure rules (no
+    /// `--no-inline-config`). For `of_components`, see [`Residual::with`].
     fn with_comments_of(
         of: Option<Arc<Residual>>,
         config: &ResolvedConfig,
@@ -212,7 +215,7 @@ impl Residual {
         Some(Arc::new(Residual::and(of.as_deref(), config, added)))
     }
 
-    /// `of`, with `rules` of JavaScript plugins of `config`, which ESLint runs too.
+    /// `of`, plus `rules` from `config`'s JavaScript plugins, which ESLint runs too.
     pub(crate) fn and<'r>(
         of: Option<&Residual>,
         config: &ResolvedConfig,
@@ -232,9 +235,10 @@ impl Residual {
     }
 }
 
-/// Whether the residual of `target`, a component linted here or a [script](is_script), is typed only through the rules that
-/// the comments of its text turn on, so that it is linted where the typed residuals are. The file is read only where its
-/// configured residual is not typed and such a comment could make it so. `allows`: comments configure rules.
+/// True if the residual of `target`, a natively linted component or a [script](is_script), is typed only because of the
+/// rules that comments in its text turn on, so it's linted along with the typed residuals. The file is only read if its
+/// configured residual isn't typed and such a comment could make it typed. `allows` is true if comments can configure
+/// rules.
 pub(crate) fn is_typed_by_comments(target: &Target, allows: bool) -> bool {
     let Status::Matched(config) = &target.status else {
         return false;
@@ -258,10 +262,10 @@ pub(crate) fn is_typed_by_comments(target: &Target, allows: bool) -> bool {
         .is_some_and(|it| it.is_typed)
 }
 
-/// Whether the rule of a JavaScript plugin may read types from typescript-eslint's parser services, where `config` has
-/// ESLint's parser make a program of TypeScript: so that its residual needs one. Metadata does not say so: eslint-plugin-svelte
-/// has `requiresTypeChecking: false` on rules that read types where there are some. Only of the rules of that package, under
-/// whatever name the configuration gives it, is it known which do not.
+/// True if a JavaScript plugin rule may read types from typescript-eslint's parser services when `config` has ESLint's
+/// parser create a TypeScript program, so its residual needs one. The metadata doesn't say: eslint-plugin-svelte sets
+/// `requiresTypeChecking: false` on rules that read types when they're available. Only for that package's rules, under
+/// whatever name the config gives it, is it known which ones don't.
 fn may_read_types(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> bool {
     if !config.language.wants_types {
         return false;
@@ -272,7 +276,7 @@ fn may_read_types(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> bool 
     }
 }
 
-/// What eslint-plugin-svelte calls `rule`, if it is one of the rules of that package, whatever the configuration calls the
+/// eslint-plugin-svelte's name for `rule`, if it's one of that package's rules, whatever name the config gives the
 /// package.
 fn name_in_svelte_plugin<'r>(
     config: &ResolvedConfig,
@@ -288,28 +292,28 @@ fn name_in_svelte_plugin<'r>(
     rule.id.get(skipped..)
 }
 
-/// Whether `rule`, a rule of a JavaScript plugin, runs on the components that are linted here in the plugin host here, on the tree
-/// of svelte-eslint-parser that `bun_lint::estree` makes of the component and its program: one that is not of eslint-plugin-svelte,
-/// which reads what only svelte-eslint-parser has. That is only where ESLint runs no rule on the component: where it runs one
-/// ([`Context::residual_of_component`]), or where one in the host asks for parser services ([`NeedsServices`]), ESLint runs all
-/// of them on that component.
+/// True if `rule`, a JavaScript plugin rule, runs in the native plugin host on natively linted components, on the
+/// svelte-eslint-parser tree that `bun_lint::estree` builds from the component and its program. That's any rule not
+/// from eslint-plugin-svelte, which reads things only svelte-eslint-parser has. It only applies where ESLint runs no
+/// rule on the component: if it runs one ([`Context::residual_of_component`]), or a hosted rule asks for parser
+/// services ([`NeedsServices`]), ESLint runs all of them on that component.
 fn runs_in_host(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> bool {
     name_in_svelte_plugin(config, rule).is_none()
 }
 
-/// The rules that are on for the components of `config` and [run in the host](runs_in_host), in its order.
+/// The rules that are on for the components of `config` and [run in the host](runs_in_host), in config order.
 fn hosted_in(config: &ResolvedConfig) -> impl Iterator<Item = &ConfiguredJsRule> {
     (config.js_rules.iter())
         .filter(|it| it.severity != Severity::Off && runs_in_host(config, &it.configured.rule))
 }
 
-/// Whether a rule that is on for the components of `config` [runs in the host](runs_in_host).
+/// True if a rule that's on for the components of `config` [runs in the host](runs_in_host).
 pub(crate) fn has_hosted_rules(config: &ResolvedConfig) -> bool {
     hosted_in(config).next().is_some()
 }
 
-/// The rule here that answers for `rule` on the components that are linted here, if `rule` is a rule of eslint-plugin-svelte
-/// that is here: it runs on the component, and ESLint does not run `rule`.
+/// The native rule that replaces `rule` on natively linted components, if `rule` is an eslint-plugin-svelte rule with a
+/// native port. The native rule runs on the component, and ESLint doesn't run `rule`.
 fn native_for(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> Option<&'static RuleEntry> {
     let name = name_in_svelte_plugin(config, rule)?;
     bun_lint_svelte::RULES
@@ -317,13 +321,13 @@ fn native_for(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> Option<&'
         .find(|it| it.meta.name.as_bytes() == name)
 }
 
-/// Whether a rule here runs in the place of `rule` on the components of `config` that are linted here.
+/// True if a native rule replaces `rule` on the natively linted components of `config`.
 pub(crate) fn is_answered_here(config: &ResolvedConfig, rule: &Arc<js_plugin::Rule>) -> bool {
     native_for(config, rule).is_some()
 }
 
-/// The id of the first rule of eslint-plugin-svelte that `config` turns on, in its order: the first that ESLint makes, each of
-/// which asks for the Svelte context of the file.
+/// The id of the first eslint-plugin-svelte rule that `config` turns on, in config order. ESLint creates it first, and
+/// each of them requests the file's Svelte context.
 fn first_svelte_rule(config: &ResolvedConfig) -> Option<Vec<u8>> {
     config.entries().find_map(|it| match it {
         Entry::Js(rule) if name_in_svelte_plugin(config, &rule.configured.rule).is_some() => {
@@ -334,7 +338,7 @@ fn first_svelte_rule(config: &ResolvedConfig) -> Option<Vec<u8>> {
     })
 }
 
-/// The id of the rule of `entry`, if it is on: ESLint makes it.
+/// The id of `entry`'s rule, if it's on, because then ESLint creates it.
 fn made_by_eslint(entry: &Entry<'_>) -> Option<Vec<u8>> {
     match entry {
         Entry::Js(rule) if rule.severity != Severity::Off => Some(rule.configured.rule.id.to_vec()),
@@ -346,9 +350,9 @@ fn made_by_eslint(entry: &Entry<'_>) -> Option<Vec<u8>> {
     }
 }
 
-/// Whether ESLint makes the rule `thrower`, which has thrown as it was made, before the rule `rule`: it makes them in the order
-/// of `config`, and the first that throws is the error of the file. What throws once every rule is set up (`None`), as it
-/// parses selectors or calls listeners, comes after all that.
+/// True if ESLint creates the rule `thrower`, which threw while being created, before the rule `rule`. It creates them
+/// in `config` order, and the first one that throws is the file's error. A throw after every rule is set up (`None`),
+/// while parsing selectors or calling listeners, comes after all of that.
 fn is_made_before(config: &ResolvedConfig, thrower: Option<&[u8]>, rule: &[u8]) -> bool {
     let Some(thrower) = thrower else {
         return false;
@@ -358,12 +362,13 @@ fn is_made_before(config: &ResolvedConfig, thrower: Option<&[u8]>, rule: &[u8]) 
         .is_some_and(|it| it == thrower && it != rule)
 }
 
-/// The rule that ESLint was setting up when it threw what `linted` has, if it was then. `None`: every rule was set up.
+/// The rule ESLint was setting up when it threw the error in `linted`, if any. `None` if every rule was already set up.
 fn thrower(linted: &LintResult) -> Option<&[u8]> {
     match &linted.thrown_while {
         Some(ThrownWhile::SettingUp(rule)) => Some(rule),
         Some(ThrownWhile::AfterSetUp) => None,
-        // The worker traces no rule of an ESLint before 9.24: what its `Linter` says of a rule that fails to load.
+        // The worker traces no rule for ESLint before 9.24: this is what its `Linter` says about a rule that fails to
+        // load.
         None => {
             let said = (linted.thrown.as_deref()?).strip_prefix(b"Error while loading rule '")?;
             strings::index_of(said, b"': ").and_then(|end| said.get(..end))
@@ -371,7 +376,7 @@ fn thrower(linted: &LintResult) -> Option<&[u8]> {
     }
 }
 
-/// Of `hosted`, which are in the order of `config`, the rules that ESLint makes before the rule `rule`.
+/// The rules in `hosted`, which are in `config` order, that ESLint creates before the rule `rule`.
 fn made_before<'r>(
     config: &ResolvedConfig,
     hosted: &[&'r ConfiguredJsRule],
@@ -385,14 +390,14 @@ fn made_before<'r>(
         .collect()
 }
 
-/// Whether the module at `path` is one of the package eslint-plugin-svelte.
+/// True if the module at `path` is part of the eslint-plugin-svelte package.
 pub(crate) fn is_of_svelte_plugin(path: &[u8]) -> bool {
     let path = paths::from_native(path);
     let package = strings::last_index_of(&path, b"/node_modules/").and_then(|at| path.get(at..));
     package.is_some_and(|it| it.starts_with(b"/node_modules/eslint-plugin-svelte/"))
 }
 
-/// The rules of eslint-plugin-svelte that read types from typescript-eslint's parser services.
+/// The eslint-plugin-svelte rules that read types from typescript-eslint's parser services.
 const TYPED: &[&str] = &[
     "no-unused-props",
     "require-store-reactive-access",
@@ -409,7 +414,7 @@ struct Derived {
 }
 
 impl Shared {
-    /// `--run-eslint-tests`, with [`Shared::plugin_for_tests`].
+    /// For `--run-eslint-tests`, with [`Shared::plugin_for_tests`].
     pub(crate) fn for_tests(plugin_for_tests: Option<Vec<u8>>) -> Shared {
         Shared {
             plugin_for_tests,
@@ -417,9 +422,10 @@ impl Shared {
         }
     }
 
-    /// `base`, a configuration of components, with the [rules here](native_for) in the place of those of eslint-plugin-svelte
-    /// that are here, and the names of those that it configures. Those that it does not configure are there too, off, under
-    /// each name that a plugin of that package gives them, for a comment to turn on. Itself if it has none.
+    /// `base`, a component config, with the [native rules](native_for) replacing the eslint-plugin-svelte rules they
+    /// port, and the names of the ones it configures. The ones it doesn't configure are included too, turned off, under
+    /// every name a plugin from that package gives them, so a comment can turn them on. Returns `base` itself if it has
+    /// none.
     fn with_natives(&self, base: &Arc<ResolvedConfig>) -> (Arc<ResolvedConfig>, Vec<Box<[u8]>>) {
         let mut all = self.with_natives.lock();
         if let Some(found) = all.iter().find(|it| Arc::ptr_eq(&it.0, base)) {
@@ -458,7 +464,7 @@ impl Shared {
         (config, names)
     }
 
-    /// [`Residual::of`] the components that `config` is for.
+    /// [`Residual::of`] for the components that `config` applies to.
     fn residual_of(&self, config: &Arc<ResolvedConfig>) -> Option<Arc<Residual>> {
         let mut all = self.residuals.lock();
         if let Some(found) = all.iter().find(|it| Arc::ptr_eq(&it.0, config)) {
@@ -469,7 +475,7 @@ impl Shared {
         residual
     }
 
-    /// [`Residual::of_script`] the files that `config`, from [`Shared::config_for_script`], is for.
+    /// [`Residual::of_script`] for the files that `config`, from [`Shared::config_for_script`], applies to.
     fn residual_of_script(&self, config: &Arc<ResolvedConfig>) -> Option<Arc<Residual>> {
         let mut all = self.script_residuals.lock();
         if let Some(found) = all.iter().find(|it| Arc::ptr_eq(&it.0, config)) {
@@ -480,8 +486,8 @@ impl Shared {
         residual
     }
 
-    /// The configuration of the file at `path` if it [is a script](is_script): with the runes, which svelte-eslint-parser
-    /// adds as globals there (`parseAsScript`), as Svelte 5 is always in runes mode in such files.
+    /// The config of the file at `path` if it [is a script](is_script), with the runes added as globals the way
+    /// svelte-eslint-parser adds them there (`parseAsScript`), because Svelte 5 is always in runes mode in such files.
     pub(crate) fn config_for_script(
         &self,
         path: &[u8],
@@ -499,8 +505,8 @@ impl Shared {
         Some(config)
     }
 
-    /// The configuration of the program of a component that `base` is the configuration of: the parser that
-    /// svelte-eslint-parser hands the scripts to, and the globals that it adds.
+    /// The config for the program of a component whose config is `base`: the parser that svelte-eslint-parser passes
+    /// the scripts to, and the globals it adds.
     fn config_for(
         &self,
         base: &Arc<ResolvedConfig>,
@@ -521,7 +527,7 @@ impl Shared {
             true => Parser::TypeScript,
             false => Parser::Espree,
         };
-        // `normalizeParserOptions`: whatever `sourceType` says.
+        // `normalizeParserOptions`, whatever `sourceType` says.
         config.language.parser_source_type = Some(SourceType::Module);
         config.language.set_source_type(SourceType::Module);
         let config = Arc::new(config);
@@ -535,7 +541,7 @@ impl Shared {
     }
 }
 
-/// `base` with `names` as globals that are read only, where it does not have them.
+/// `base` with `names` added as read-only globals, unless it already has them.
 fn with_globals(base: &ResolvedConfig, names: &[&str]) -> ResolvedConfig {
     let mut config = base.clone();
     let mut globals = (*config.language.globals).clone();
@@ -550,8 +556,8 @@ fn with_globals(base: &ResolvedConfig, names: &[&str]) -> ResolvedConfig {
     config
 }
 
-/// What becomes of a file in the run: `None` if it is no component for svelte-eslint-parser, else whether it is linted here.
-/// Here only for the processor of eslint-plugin-svelte or none, and without [runes that are not known](has_unknown_runes).
+/// How the run handles a file: `None` if it isn't a component for svelte-eslint-parser, otherwise true if it's linted
+/// natively. That's only with eslint-plugin-svelte's processor or none, and without [unknown runes](has_unknown_runes).
 pub(crate) fn route(path: &[u8], config: &ResolvedConfig) -> Option<bool> {
     if !path.ends_with(b".svelte") || !is_read_by_svelte_parser(config) {
         return None;
@@ -565,9 +571,9 @@ pub(crate) fn route(path: &[u8], config: &ResolvedConfig) -> Option<bool> {
     )
 }
 
-/// Whether `compilerOptions.runes` of `parserOptions.svelteConfig` is no JSON value, a function that svelte-eslint-parser calls
-/// for each component (`isRunesAsParseContext`), where `svelteFeatures.runes` does not decide first: what it says is not known
-/// here, so ESLint lints the component.
+/// True if `parserOptions.svelteConfig`'s `compilerOptions.runes` isn't a JSON value but a function that
+/// svelte-eslint-parser calls for each component (`isRunesAsParseContext`), and `svelteFeatures.runes` doesn't decide
+/// first. Its answer isn't known here, so ESLint lints the component.
 fn has_unknown_runes(options: &Json) -> bool {
     let features = (options.get(b"svelteFeatures")).and_then(|it| it.get(b"runes"));
     if features.is_some_and(|it| *it != Json::Null) {
@@ -578,9 +584,9 @@ fn has_unknown_runes(options: &Json) -> bool {
     runes.is_some_and(|it| it.get(b"$unserializable").is_some())
 }
 
-/// Whether the processor of eslint-plugin-svelte is configured for the components of `config`, under whatever name the
-/// configuration gives the plugin. Then it runs here and not in ESLint: the rules here leave it what the HTML comments and
-/// `settings.svelte.ignoreWarnings` disable, and it removes that from all that is reported ([`shared::Shared`]).
+/// True if eslint-plugin-svelte's processor is configured for the components of `config`, whatever name the config
+/// gives the plugin. Then it runs natively instead of in ESLint: the native rules leave it what the HTML comments and
+/// `settings.svelte.ignoreWarnings` disable, and it removes that from all reports ([`shared::Shared`]).
 pub(crate) fn processes_here(config: &ResolvedConfig) -> bool {
     let of_plugin = config
         .processor_location
@@ -592,17 +598,18 @@ pub(crate) fn processes_here(config: &ResolvedConfig) -> bool {
     })
 }
 
-/// Whether the file at `path` is a `.svelte.js` or `.svelte.ts` file that svelte-eslint-parser reads, and is linted here.
+/// True if the file at `path` is a `.svelte.js` or `.svelte.ts` file that svelte-eslint-parser reads, and it's linted
+/// natively.
 pub(crate) fn is_script(path: &[u8], config: &ResolvedConfig) -> bool {
     (path.ends_with(b".svelte.js") || path.ends_with(b".svelte.ts"))
         && is_read_by_svelte_parser(config)
 }
 
-/// Whether svelte-eslint-parser reads the files of `config`.
+/// True if svelte-eslint-parser reads the files of `config`.
 fn is_read_by_svelte_parser(config: &ResolvedConfig) -> bool {
     let is_named = (config.parser_name.as_deref())
         .is_some_and(|it| without_version(it) == b"svelte-eslint-parser");
-    // A parser without a name is known by its module.
+    // A parser without a name is identified by its module.
     let is_located = (config.parser_module.as_deref()).is_some_and(|it| {
         let it = paths::from_native(it);
         strings::contains(&it, b"/svelte-eslint-parser/")
@@ -610,16 +617,16 @@ fn is_read_by_svelte_parser(config: &ResolvedConfig) -> bool {
     (is_named || is_located) && !config.language.is_oxlint
 }
 
-/// Whether the file is linted here as a component.
+/// True if the file is linted natively as a component.
 pub(crate) fn is_native(path: &[u8], config: &ResolvedConfig) -> bool {
     route(path, config) == Some(true)
 }
 
-/// Whether the blocks of the component `text` are read here as svelte-eslint-parser and Svelte read them. Where not, ESLint
-/// lints it: see [`Parsed::is_reproduced`]. Nor are a script at the top level for Svelte that svelte-eslint-parser leaves in
-/// the markup, where its start tag may not start (`isValidStartTagOpenIndex`), the script or style at the top level with a
-/// mustache in its start tag, which svelte-eslint-parser may fail on, and one that is not at the top level with a `{` in a
-/// value of its start tag, which Svelte parses (`read_sequence`).
+/// True if the blocks of the component `text` are read here the same way svelte-eslint-parser and Svelte read them.
+/// Otherwise ESLint lints it: see [`Parsed::is_reproduced`]. Also excluded: a top-level script (for Svelte) that
+/// svelte-eslint-parser leaves in the markup because its start tag can't start there (`isValidStartTagOpenIndex`), a
+/// top-level script or style with a mustache in its start tag, which svelte-eslint-parser may fail on, and a nested one
+/// with a `{` in a start tag value, which Svelte parses (`read_sequence`).
 pub(crate) fn is_reproduced(text: &[u8]) -> bool {
     let parsed = as_parsed(text);
     if !parsed.is_reproduced {
@@ -634,7 +641,7 @@ pub(crate) fn is_reproduced(text: &[u8]) -> bool {
         crate::fmt::parse_parts,
         crate::fmt::parse_javascript,
     );
-    // Svelte refuses the component, here as there, unless svelte-eslint-parser or a value of a start tag fails first.
+    // Svelte rejects the component both here and there, unless svelte-eslint-parser or a start tag value fails first.
     let Ok(tree) = tree else {
         return is_read_alike;
     };
@@ -654,7 +661,7 @@ pub(crate) fn is_reproduced(text: &[u8]) -> bool {
     })
 }
 
-/// `name@version`, as the configuration names a parser object, without the version.
+/// `name@version`, the way a config names a parser object, without the version.
 fn without_version(name: &[u8]) -> &[u8] {
     match strings::last_index_of_char(name, b'@') {
         Some(at) if at > 0 => &name[..at],
@@ -663,10 +670,10 @@ fn without_version(name: &[u8]) -> &[u8] {
 }
 
 impl Context<'_, '_> {
-    /// The residual of the component `text` at `path`, with the rules whose typed program was refused and those that a comment
-    /// of `text` turns on. Where it has any, or where a comment configures a rule in the host, with options or a severity of its
-    /// own, ESLint runs every rule that would [run in the host](runs_in_host) too. Nothing that another file has shown about a
-    /// rule counts here, so the route of a component does not depend on the order of the files.
+    /// The residual of the component `text` at `path`, plus the rules whose typed program was rejected and the ones a
+    /// comment in `text` turns on. If it has any, or if a comment configures a hosted rule with its own options or
+    /// severity, ESLint also runs every rule that would [run in the host](runs_in_host). Nothing learned from another
+    /// file about a rule counts here, so a component's route doesn't depend on file order.
     pub(crate) fn residual_of_component(
         &self,
         config: &Arc<ResolvedConfig>,
@@ -686,7 +693,7 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Whether a comment of `text` configures a rule that is on for the components of `config` and runs in the host.
+    /// True if a comment in `text` configures a rule that's on for the components of `config` and runs in the host.
     fn configures_hosted_rules(&self, config: &ResolvedConfig, text: &[u8]) -> bool {
         if !self.options.inline_config
             || config.linter.no_inline_config
@@ -702,8 +709,8 @@ impl Context<'_, '_> {
             .any(|it| (configured.iter()).any(|rule| Arc::ptr_eq(rule, &it.configured.rule)))
     }
 
-    /// The rules that [run in the host](runs_in_host) on a component with `config` where ESLint runs none, and that the
-    /// options of the run do not filter out.
+    /// The rules that [run in the host](runs_in_host) on a component with `config` when ESLint runs none, minus the
+    /// ones the run's options filter out.
     fn hosted_rules<'c>(&self, config: &'c ResolvedConfig) -> Vec<&'c ConfiguredJsRule> {
         let filter = self.lint_options().rule_filter;
         let is_run = |it: &&ConfiguredJsRule| {
@@ -714,7 +721,7 @@ impl Context<'_, '_> {
         hosted_in(config).filter(is_run).collect()
     }
 
-    /// The same of the `.svelte.js` or `.svelte.ts` file `text`, with `config` from [`Shared::config_for_script`].
+    /// Same for the `.svelte.js` or `.svelte.ts` file `text`, with `config` from [`Shared::config_for_script`].
     fn residual_of_script(
         &self,
         config: &Arc<ResolvedConfig>,
@@ -724,10 +731,10 @@ impl Context<'_, '_> {
         Residual::with_comments_of(of, config, text, (self.options.inline_config, false))
     }
 
-    /// ESLint's `verifyText` for `text`, the component at `path` that [`route`] has for this side: `shown` is what is
-    /// printed. ESLint's own `Linter` runs the [rules that only it runs](Residual) on it, and its `processor` too, if there
-    /// is one, or all its rules where Svelte refuses the component otherwise than here: then it counts as handed off. `None`:
-    /// the component [needs `eslint`](Context::needs_eslint).
+    /// ESLint's `verifyText` for `text`, the component at `path` that [`route`] assigns to this side. `shown` is what's
+    /// printed. ESLint's own `Linter` runs the [rules that only it runs](Residual) on it, and its `processor` too if
+    /// there is one, or all its rules if Svelte rejects the component differently from here, in which case it counts as
+    /// handed off. `None` if the component [needs `eslint`](Context::needs_eslint).
     pub(crate) fn lint_component(
         &self,
         loaded: &Arc<Loaded>,
@@ -737,7 +744,7 @@ impl Context<'_, '_> {
         on_circular_fixes: &dyn Fn(&[u8]),
     ) -> Option<FileResult> {
         let residual = self.residual_of_component(config, &text, path);
-        // Without ESLint the residual cannot run: the component goes where a file that needs `eslint` goes.
+        // The residual can't run without ESLint, so the component is handled like any file that needs `eslint`.
         if residual.is_some() && loaded.for_eslint.is_none() {
             return self.verify_processed_text(
                 loaded,
@@ -767,10 +774,10 @@ impl Context<'_, '_> {
     }
 
     /// ESLint's `verifyText` for `text`, the file at `path` that [is a script](is_script), with `config` from
-    /// [`Shared::config_for_script`]: `shown` is what is printed. The program here stands in for that of svelte-eslint-parser,
-    /// and the rules here run on it. ESLint's own `Linter` runs the [rules that only it runs](Residual::of_script) with
-    /// svelte-eslint-parser, whose messages are merged with those here before the comments of the file are applied. `None`:
-    /// the file [needs `eslint`](Context::needs_eslint).
+    /// [`Shared::config_for_script`]. `shown` is what's printed. The native program stands in for
+    /// svelte-eslint-parser's, and the native rules run on it. ESLint's own `Linter` runs the [rules that only it
+    /// runs](Residual::of_script) with svelte-eslint-parser, and their messages are merged with the native ones before
+    /// the file's comments are applied. `None` if the file [needs `eslint`](Context::needs_eslint).
     pub(crate) fn lint_script(
         &self,
         loaded: &Loaded,
@@ -798,7 +805,8 @@ impl Context<'_, '_> {
             (text, false),
             config,
             on_circular_fixes,
-            // A fix can change what the comments turn on. Where it turns off what they turned on, ESLint leaves it off.
+            // A fix can change what the comments turn on. If it turns off something they turned on, ESLint leaves it
+            // off.
             &mut |text, _| {
                 let residual = self.residual_of_script(config, text);
                 let residual = residual.as_ref().unwrap_or(&first);
@@ -807,15 +815,16 @@ impl Context<'_, '_> {
         ))
     }
 
-    /// Lints `text` as the component at `path` with the rules here. `again`: see [`LintOptions::again`], with what it has
-    /// in the places of the component. `residual`: the rules that only ESLint runs on components, with those that would run in
-    /// the host ([`Residual::with_hosted`]), and what lints `text` with them, whose messages are merged with those of the rules
-    /// here before the comments of the file are applied ([`LintOptions::residual`]). Without it, the rules of JavaScript
-    /// plugins run in the host. `hand_off`: lints `text` in ESLint with all its rules, where Svelte refuses it in other words
-    /// or at another place than here ([`svelte_text`]), or not at all. Without it, the words here are said. Where the
-    /// processor of eslint-plugin-svelte is configured ([`processes_here`]), it removes what the HTML comments and
-    /// `settings.svelte.ignoreWarnings` disable once the comments of the program are applied. [`NeedsServices`] only with
-    /// `hand_off` and without `residual`: then ESLint is there to run the rules of the host, and has run nothing yet.
+    /// Lints `text` as the component at `path` with the native rules. For `again`, see [`LintOptions::again`], with
+    /// positions in the component. `residual` holds the rules that only ESLint runs on components, plus the ones that
+    /// would run in the host ([`Residual::with_hosted`]), and the function that lints `text` with them. Its messages
+    /// are merged with the native rules' before the file's comments are applied ([`LintOptions::residual`]). Without
+    /// it, the JavaScript plugin rules run in the host. `hand_off` lints `text` in ESLint with all its rules, used if
+    /// Svelte rejects it with a different message or position than here ([`svelte_text`]), or doesn't reject it at all.
+    /// Without it, the native error is reported. If eslint-plugin-svelte's processor is configured
+    /// ([`processes_here`]), it removes what the HTML comments and `settings.svelte.ignoreWarnings` disable once the
+    /// program's comments are applied. [`NeedsServices`] only happens with `hand_off` and without `residual`: then
+    /// ESLint is available to run the hosted rules, and hasn't run anything yet.
     ///
     /// [`LintOptions::again`]: bun_lint::linter::LintOptions::again
     /// [`LintOptions::residual`]: bun_lint::linter::LintOptions::residual
@@ -829,7 +838,7 @@ impl Context<'_, '_> {
         hand_off: Option<&dyn Fn(&[u8]) -> LintResult>,
     ) -> Result<LintResult, NeedsServices> {
         let ran = residual.map(|it| it.0);
-        // svelte-eslint-parser reads the Svelte configuration before the component.
+        // svelte-eslint-parser reads the Svelte config before the component.
         let contexts = &self.svelte.contexts;
         let svelte_config = contexts.svelte_config(path, &base.language.parser_options, self.cwd);
         let svelte_config = match svelte_config {
@@ -841,7 +850,7 @@ impl Context<'_, '_> {
                 });
             }
         };
-        // What ESLint throws when it makes the rules, once the component is parsed.
+        // What ESLint throws when it creates the rules, after the component is parsed.
         let fails_to_load = (contexts.has_kit_routes_error(path, base, &svelte_config, self.cwd))
             .then(|| first_svelte_rule(base))
             .flatten()
@@ -882,20 +891,21 @@ impl Context<'_, '_> {
         {
             return Ok(lint(text));
         }
-        // ESLint runs all the rules of JavaScript plugins on the component, or none: then they run in the host.
+        // ESLint runs either all JavaScript plugin rules on the component or none, in which case they run in the host.
         let hosted = match ran {
             Some(_) => Vec::new(),
             None => self.hosted_rules(base),
         };
         let settings = base.js_settings.as_deref();
-        // ESLint says nothing else about a file that its parser refuses.
+        // ESLint reports nothing else for a file its parser rejects.
         let residual = match residual.map(|(_, lint)| lint(text)) {
             Some(linted) if linted.messages.iter().any(|it| it.is_fatal) => return Ok(linted),
             linted => linted,
         };
         let is_thrown_by_residual = residual.as_ref().is_some_and(|it| it.thrown.is_some());
-        // ESLint makes the rules in the order of the configuration before it calls any listener, and the first that throws as it is
-        // made fails: what the residual throws, unless a rule here that fails to load is made before the one it was setting up.
+        // ESLint creates the rules in config order before calling any listener, and the first one that throws while
+        // being created fails the file. That's the residual's error, unless a native rule that fails to load is created
+        // before the one the residual was setting up.
         if let Some(linted) = residual.as_ref().filter(|it| it.thrown.is_some())
             && (fails_to_load.as_ref())
                 .is_none_or(|(rule, _)| is_made_before(base, thrower(linted), rule))
@@ -903,7 +913,7 @@ impl Context<'_, '_> {
             return Ok(residual.unwrap_or_default());
         }
         let names = self.residual_of_component(base, text, path);
-        // When it is linted again, those rules ran the first time.
+        // When the file is linted again, those rules already ran the first time.
         let typed = again
             .is_none()
             .then(|| self.typed_of(path, text, base))
@@ -923,11 +933,11 @@ impl Context<'_, '_> {
             true => ScriptKind::Ts,
             false => ScriptKind::Js,
         };
-        // A script at the top level takes every statement of the only one, which the program has as it is.
+        // If the only script is top-level, it takes every statement, which the program has unchanged.
         let has_scripts = parsed.scripts.len() > top_level_scripts(&tree).len().min(1);
         let processes = processes_here(&base);
-        // eslint-plugin-svelte imports `svelte/compiler`, so it is the one that the module of the plugin finds. Only a
-        // configuration that has loaded the plugin, and so runs the project's JavaScript, has it compile a component.
+        // eslint-plugin-svelte imports `svelte/compiler`, so the copy that the plugin's module resolves is used. Only a
+        // config that has loaded the plugin, and so runs the project's JavaScript, compiles a component.
         let filename = paths::resolve(self.cwd, path);
         let plugin = (base.js_plugins.iter())
             .filter_map(|it| it.module.as_deref())
@@ -944,7 +954,8 @@ impl Context<'_, '_> {
                     out
                 },
             );
-        // Only typescript-eslint's parser makes a program, and none of its own where `programs` gives them.
+        // Only typescript-eslint's parser creates a program, and it doesn't create its own when `programs` provides
+        // them.
         let options = &base.language.parser_options;
         let is_set = |name: &[u8]| options.get(name).is_some_and(Json::is_truthy);
         let program = match dialect.is_typescript
@@ -1024,7 +1035,7 @@ impl Context<'_, '_> {
                     });
                     return;
                 };
-                // svelte-eslint-parser checks the names of directives once the program is parsed.
+                // svelte-eslint-parser checks directive names after the program is parsed.
                 if parse_error(file).is_none()
                     && let Some((text, at)) = lowered.refusal(file)
                 {
@@ -1038,15 +1049,15 @@ impl Context<'_, '_> {
                 let error = parse_error(file);
                 let is_parsed = error.is_none();
                 let has_markup_code = lowered.has_markup_code();
-                // With TypeScript, the render function is right behind the scripts where the markup has no code, and may go
-                // on from their last line. Before that, svelte-eslint-parser has made a function of what a `$:` statement does
-                // (`analyzeReactiveScopes`), whose `}` ends it.
+                // With TypeScript, the render function comes right after the scripts when the markup has no code, and
+                // may continue their last line. Before that, svelte-eslint-parser has turned what a `$:` statement does
+                // into a function (`analyzeReactiveScopes`), whose `}` ends it.
                 let renders = dialect.is_typescript
                     && !has_markup_code
                     && !ends_in_reactive_statement(file, &lowered);
                 if has_scripts || (renders && error.is_none()) || crosses_a_script(file, &lowered) {
-                    // What a statement that goes on into the next script makes of the program, where a `;` ends the first,
-                    // is no syntax error of svelte-eslint-parser.
+                    // The program that a statement continuing into the next script produces, where a `;` ends the first
+                    // script, isn't a svelte-eslint-parser syntax error.
                     let is_read = error.is_none_or(|it| {
                         let column = it.column.saturating_sub(1);
                         let at = file.offset(Position {
@@ -1070,12 +1081,12 @@ impl Context<'_, '_> {
                         return;
                     }
                 }
-                // Where the residual throws, ESLint has parsed the file.
+                // If the residual throws, ESLint has parsed the file.
                 if (is_parsed || is_thrown_by_residual)
                     && let Some((rule, thrown)) = &fails_to_load
                 {
-                    // ESLint makes the rules before that rule, and runs none: one of them in the host that fails as it is
-                    // set up is what fails, whatever it throws.
+                    // ESLint creates the rules before that rule and runs none of them, so a hosted rule that fails
+                    // while being set up is the failure, whatever it throws.
                     let before = made_before(thrown_as.0, &hosted, rule);
                     let earlier = match (again, settings) {
                         (None, Some(settings)) if is_parsed && !before.is_empty() => {
@@ -1105,9 +1116,10 @@ impl Context<'_, '_> {
                     });
                     return;
                 }
-                // What is about the component itself is merged with what the rules report about the program where it is.
+                // Reports about the component itself are anchored in the program, to merge with the rules' reports
+                // there.
                 let into_program = |it: &LintMessage| lowered.anchored(it, file, &places);
-                // When the file is linted again, they ran the first time, and what they reported is taken over.
+                // When the file is linted again, they already ran the first time, and their reports are reused.
                 let in_host = match (again, settings) {
                     (None, Some(settings)) if is_parsed && !hosted.is_empty() => {
                         prepare(file);
@@ -1136,8 +1148,9 @@ impl Context<'_, '_> {
                     ..LintResult::default()
                 });
                 let mut reported: Option<Vec<LintMessage>> = residual.as_ref().map(|it| {
-                    // What comments say about the rules that only ESLint runs is said by the rules here. A comment names a rule of
-                    // eslint-plugin-svelte that ESLint runs in the place of one here, which answers for it, as that.
+                    // Comments about the rules that only ESLint runs are applied by the native rules. A message from an
+                    // eslint-plugin-svelte rule that ESLint runs in place of a native one is attributed to the native
+                    // rule, so comments match it under that name.
                     let is_of_rule = |it: &&LintMessage| it.rule_id.is_some();
                     let all = it.messages.iter().chain(&it.suppressed).filter(is_of_rule);
                     let as_answered = |mut it: LintMessage| {
@@ -1169,10 +1182,11 @@ impl Context<'_, '_> {
                 for message in (linted.messages.iter_mut()).chain(&mut linted.suppressed) {
                     lowered.to_original(message, file, &places);
                 }
-                // They are those of the program.
+                // They're the program's.
                 linted.line_starts = None;
                 LintMessage::sort(&mut linted.messages);
-                // ESLint runs the processor's `postprocess` before it takes apart what comments suppress: on all of it, in order.
+                // ESLint runs the processor's `postprocess` on all messages, in order, before it removes what comments
+                // suppress.
                 if let Some(shared) = &shared {
                     let mut all = std::mem::take(&mut linted.messages);
                     all.append(&mut linted.suppressed);
@@ -1193,8 +1207,8 @@ impl Context<'_, '_> {
     }
 }
 
-/// A rule that [runs in the host](runs_in_host) has asked for parser services on a component that only ESLint has there: the
-/// component is linted again, and ESLint runs all such rules on it ([`Residual::with_hosted`]).
+/// A rule that [runs in the host](runs_in_host) has requested parser services on a component that only ESLint provides
+/// there. The component is linted again, and ESLint runs all such rules on it ([`Residual::with_hosted`]).
 pub(crate) struct NeedsServices;
 
 /// Why [`Context::run_in_host`] has no messages.
@@ -1206,11 +1220,12 @@ enum Hosted {
 }
 
 impl Context<'_, '_> {
-    /// Runs `rules`, which [run in the host](runs_in_host), on the component that `file` is the program of, in the plugin host:
-    /// they see the tree and the scopes of svelte-eslint-parser. What they report is in the places of the component, and so are
-    /// their fixes and suggestions, which do not pass through the program. `can_move`: ESLint can run a rule that needs parser
-    /// services the host does not provide. Otherwise the service error is reported. `thrown_as`: the configuration and the path
-    /// that what a rule throws is reported with. `only_creates`: the rules are made, and none of their listeners is called.
+    /// Runs `rules`, which [run in the host](runs_in_host), in the plugin host on the component whose program is
+    /// `file`. They see svelte-eslint-parser's tree and scopes. Their reports are in component positions, and so are
+    /// their fixes and suggestions, which don't go through the program. `can_move` is true if ESLint can run a rule
+    /// that needs parser services the host doesn't provide. Otherwise the service error is reported. `thrown_as` is the
+    /// config and path that a rule's throw is reported with. With `only_creates`, the rules are created and none of
+    /// their listeners is called.
     fn run_in_host<'f>(
         &self,
         file: &'f File<'f>,
@@ -1272,15 +1287,15 @@ impl Context<'_, '_> {
         }
     }
 
-    /// The fatal message for what svelte-eslint-parser refuses in the scripts of a component, which it parses before the
-    /// markup, as one program. That has the contents of each script at the top level in their place, and white space for the
-    /// rest of the component, with the line breaks kept. A script in the markup is white space too, but the white space behind
-    /// the last code of all the scripts starts behind its code. Where the markup has code, `\n;` takes the place of that
-    /// white space, and the code of the markup follows. Then each script at the top level, in order, takes the statements
-    /// that start and end in it, and the last one all that are left; `\n;` is in none. A statement that none takes is "The
-    /// script is unterminated", unless the program of the component has a syntax error, which comes first: `is_read`.
-    /// `has_markup_code`: [`Virtual::has_markup_code`]. `renders`: the render function follows, right behind the scripts
-    /// (`analyzeRenderScopes`).
+    /// The fatal message for a syntax error that svelte-eslint-parser finds in a component's scripts, which it parses
+    /// as one program before the markup. That program has the contents of each top-level script in place, and
+    /// whitespace for the rest of the component, with line breaks kept. A script in the markup is whitespace too, but
+    /// the whitespace after the last code of all scripts starts after its code. If the markup has code, `\n;` replaces
+    /// that whitespace and the markup's code follows. Then each top-level script, in order, takes the statements that
+    /// start and end inside it, and the last one takes all that are left. `\n;` is in none of them. A statement that
+    /// none takes is "The script is unterminated", unless the component's program has a syntax error, which comes first
+    /// (`is_read`). `has_markup_code` is [`Virtual::has_markup_code`]. `renders` is true if the render function follows
+    /// right after the scripts (`analyzeRenderScopes`).
     fn refusal_of_scripts(
         &self,
         path: &[u8],
@@ -1309,7 +1324,7 @@ impl Context<'_, '_> {
                 to.copy_from_slice(contents);
             }
         }
-        // Here the code of the markup would follow, of which only what declares the snippets at the top level matters.
+        // The markup's code would follow here, and only the parts that declare top-level snippets matter.
         let mut end_of_scripts = program.len();
         if has_markup_code && let Some(separator) = program.get_mut(code_end..code_end + 2) {
             separator.copy_from_slice(b"\n;");
@@ -1384,8 +1399,8 @@ impl Context<'_, '_> {
     }
 }
 
-/// Whether the last statement of the scripts in `file`, the program `lowered`, is a `$:` statement. The `;` that ends a
-/// script here, which is all there is of an empty one, is none.
+/// True if the last statement of the scripts in `file`, the program `lowered`, is a `$:` statement. The `;` that ends a
+/// script here, which is all an empty script consists of, doesn't count.
 fn ends_in_reactive_statement<'f>(file: &'f File<'f>, lowered: &Virtual) -> bool {
     let is_in_a_script =
         |at: u32| (lowered.scripts.iter()).any(|it| it.0.start <= at && at < it.0.end);
@@ -1397,7 +1412,7 @@ fn ends_in_reactive_statement<'f>(file: &'f File<'f>, lowered: &Virtual) -> bool
     )
 }
 
-/// White space in the place of each byte of `text`, but for the line breaks.
+/// Replaces each byte of `text` with a space, except line breaks.
 fn blanked(text: &[u8]) -> Vec<u8> {
     let blank = |&it: &u8| match it {
         b'\n' | b'\r' => it,
@@ -1406,8 +1421,8 @@ fn blanked(text: &[u8]) -> Vec<u8> {
     text.iter().map(blank).collect()
 }
 
-/// Whether a statement or a comment of `file`, the program `lowered`, starts in a script and ends behind it: a template or a
-/// comment that the script does not close. For svelte-eslint-parser no markup follows that could close it.
+/// True if a statement or comment in `file`, the program `lowered`, starts in a script and ends after it: a template or
+/// comment that the script doesn't close. For svelte-eslint-parser no markup follows that could close it.
 fn crosses_a_script<'f>(file: &'f File<'f>, lowered: &Virtual) -> bool {
     let statements = file.body().with_hidden().map(|it| it.span());
     let mut all = statements.chain(file.comments().map(|it| it.span()));
@@ -1417,14 +1432,14 @@ fn crosses_a_script<'f>(file: &'f File<'f>, lowered: &Virtual) -> bool {
     })
 }
 
-/// The scripts at the top level of the component, in the order in which they are written.
+/// The component's top-level scripts, in source order.
 fn top_level_scripts(tree: &Tree<'_>) -> Vec<Id> {
     let mut all: Vec<Id> = [tree.module, tree.instance].into_iter().flatten().collect();
     sort::sort_by_key(&mut all, |&it| tree[it].start);
     all
 }
 
-/// The fatal message for a component that is nested too deeply.
+/// The fatal message for a component that's nested too deeply.
 fn nested_too_deeply() -> LintResult {
     LintResult {
         messages: vec![too_deep()],
@@ -1432,22 +1447,22 @@ fn nested_too_deeply() -> LintResult {
     }
 }
 
-/// What Svelte 5.57 says where it refuses what `message` says at `at` of `text`, with the link that it adds, and where it says
-/// it. `None` where it is not known: Svelte says it in more than one way, or reads on. Of the errors of acorn, only the most
-/// common one is told in its words.
+/// The text Svelte 5.57 reports when it rejects what `message` describes at `at` in `text`, with the link it adds, and
+/// the position it reports. `None` if that isn't known: Svelte reports it in more than one way, or keeps reading. Of
+/// acorn's errors, only the most common one is reproduced in Svelte's words.
 fn svelte_text(message: Message, at: u32, text: &[u8]) -> Option<(Vec<u8>, u32)> {
     let svelte = |code: &[u8], said: &[&[u8]]| {
         [&said.concat()[..], b"\nhttps://svelte.dev/e/", code].concat()
     };
     let expected = |token: &[u8]| svelte(b"expected_token", &[b"Expected token ", token]);
     let rest = text.get(at as usize..).unwrap_or_default();
-    // What `rest` starts with behind `skip` bytes, up to a byte of `ends`.
+    // The text after `skip` bytes of `rest`, up to a byte in `ends`.
     let word_behind = |skip: usize, ends: &[u8]| {
         let word = rest.get(skip..).unwrap_or_default();
         let len = strings::index_of_any(word, ends).unwrap_or(word.len());
         word.get(..len).unwrap_or_default()
     };
-    // The name of a tag, behind its `<` or `</`, or that of an attribute.
+    // A tag's name after its `<` or `</`, or an attribute's name.
     let name_behind = |skip: usize| word_behind(skip, b" \t\r\n/>=\"'");
     // `read_lowercase_name`
     let lowercase_behind = |skip: usize| {
@@ -1482,12 +1497,12 @@ fn svelte_text(message: Message, at: u32, text: &[u8]) -> Option<(Vec<u8>, u32)>
             b"block_unexpected_close",
             &[b"Unexpected block closing tag"],
         ),
-        // Svelte has read all that is left, and looks for its end behind it.
+        // Svelte has read everything that's left, and looks for the end after it.
         Message::UnclosedComment => {
             let end = strings::trim_js_whitespace_end(text).len() as u32;
             return Some((expected(b"-->"), end));
         }
-        // `{}` of an attribute, or what a name is missing from in a block.
+        // An attribute's `{}`, or a block missing a name.
         Message::ExpectedName if rest.first() == Some(&b'{') => svelte(
             b"attribute_empty_shorthand",
             &[b"Attribute shorthand cannot be empty"],
@@ -1504,8 +1519,8 @@ fn svelte_text(message: Message, at: u32, text: &[u8]) -> Option<(Vec<u8>, u32)>
             b"expected_pattern",
             &[b"Expected identifier or destructure pattern"],
         ),
-        // Behind the quote of a string in a pattern. Svelte reads a quote that does not close in a start tag of a script or
-        // a style as a part of the value.
+        // After the quote of a string in a pattern. Svelte reads an unclosed quote in a script's or style's start tag
+        // as part of the value.
         Message::UnclosedString if !matches!(rest.first(), Some(b'"' | b'\'')) => svelte(
             b"unterminated_string_constant",
             &[b"Unterminated string constant"],
@@ -1673,20 +1688,20 @@ fn svelte_text(message: Message, at: u32, text: &[u8]) -> Option<(Vec<u8>, u32)>
             &[b"Shorthand property assignments are valid only in destructuring patterns"],
         ),
         Message::UnexpectedToken => svelte(b"js_parse_error", &[b"Unexpected token"]),
-        // Svelte says which clause the block takes, which is not known here, or which reason the end tag of an element that
-        // has been closed has.
+        // Svelte names the clause the block takes, which isn't known here, or the reason why an already closed element
+        // has an end tag.
         _ => return None,
     };
     Some((said, at))
 }
 
-/// The fatal message of svelte-eslint-parser that says `text` about `at` of the component.
+/// svelte-eslint-parser's fatal message with `text` at `at` in the component.
 fn refused_at(places: &Places, text: &[u8], at: u32) -> LintResult {
     let (line, column) = places.position(at);
     let message = LintMessage {
         message: [b"Parsing error: ", text].concat(),
         line,
-        // svelte-eslint-parser gives ESLint the column of Svelte, which counts from 0.
+        // svelte-eslint-parser passes ESLint Svelte's column, which counts from 0.
         column: column.saturating_sub(1),
         is_fatal: true,
         severity: Severity::Error,
@@ -1698,25 +1713,25 @@ fn refused_at(places: &Places, text: &[u8], at: u32) -> LintResult {
     }
 }
 
-/// How svelte-eslint-parser reads a component under the configuration: `parserOptions.parser` and the runes mode.
+/// How svelte-eslint-parser reads a component under the config: `parserOptions.parser` and the runes mode.
 struct Dialect {
     is_typescript: bool,
-    /// Not known to be off: `runes !== false`.
+    /// True unless runes are known to be off: `runes !== false`.
     runes: bool,
-    /// What the options, the Svelte configuration or `<svelte:options>` say of the runes.
+    /// The runes mode set by the options, the Svelte config or `<svelte:options>`.
     configured_runes: Option<bool>,
-    /// The name of the helper, which the component has nowhere.
+    /// The helper's name, which appears nowhere in the component.
     helper: Vec<u8>,
-    /// The `generics` of the instance script, which are type parameters: its `lang` says TypeScript, the parser is that of
-    /// TypeScript, and that takes them.
+    /// The instance script's `generics`, which are type parameters if its `lang` is TypeScript and the parser is
+    /// TypeScript's, which accepts them.
     generics: Option<GenericsSyntax>,
-    /// typescript-eslint may take the `generics` that the parser here refuses ([`GenericsSyntax::may_be_taken`]): ESLint lints
-    /// the component.
+    /// True if typescript-eslint may accept `generics` that the native parser rejects
+    /// ([`GenericsSyntax::may_be_taken`]), so ESLint lints the component.
     is_handed_off: bool,
 }
 
 impl Dialect {
-    /// `lang`: [`Parsed::lang`]. `language`: of the component. `names`: [`ResolvedConfig::parser_names`].
+    /// `lang` is [`Parsed::lang`], `language` is the component's, and `names` is [`ResolvedConfig::parser_names`].
     fn of(
         (tree, lang): (&Tree<'_>, Option<&[u8]>),
         (text, svelte_config): (&[u8], &Json),
@@ -1745,7 +1760,7 @@ impl Dialect {
                 },
                 _ => None,
             });
-            // Another parser than that of TypeScript throws at them, and they are left out.
+            // Parsers other than TypeScript's throw on them, so they're dropped.
             let generics = generics.filter(|_| says_typescript && is_typescript)?;
             let typescript = LanguageOptions {
                 parser: Parser::TypeScript,
@@ -1768,30 +1783,32 @@ impl Dialect {
     }
 }
 
-/// The value of `generics`, as typescript-eslint's parser reads it for svelte-eslint-parser (`convertGenericsAttribute`): the
-/// type parameters of `void function<..>(){}` around it, a file of its own, in the places of the component.
+/// The value of `generics` as typescript-eslint's parser reads it for svelte-eslint-parser
+/// (`convertGenericsAttribute`): the type parameters of a `void function<..>(){}` wrapped around it, parsed as a
+/// separate file, with component positions.
 struct GenericsSyntax {
     value: ast::Span,
     parameters: Vec<TypeParameter>,
-    /// Those in the value.
+    /// The comments in the value.
     comments: Vec<ast::Span>,
 }
 
 struct TypeParameter {
     span: ast::Span,
-    /// From the start to the end of the name, with what is between: what svelte-eslint-parser declares a type alias of
-    /// (`getTypeParameterRanges`).
+    /// From the start to the end of the name, including what's in between: the range svelte-eslint-parser declares a
+    /// type alias for (`getTypeParameterRanges`).
     declared: ast::Span,
     constraint: Option<ast::Span>,
     default: Option<ast::Span>,
 }
 
 impl GenericsSyntax {
-    /// What is written before the value, and after it.
+    /// The text written before and after the value.
     const AROUND: (&[u8], &[u8]) = (b"void function<", b">(){}");
 
-    /// `None` where the parser throws at it, as at `out T`, and svelte-eslint-parser keeps an attribute: as the linter parses
-    /// TypeScript with typescript-eslint's parser in `typescript`, the options of the component with that parser.
+    /// `None` if the parser throws on it, as on `out T`, and svelte-eslint-parser keeps it as an attribute.
+    /// `typescript` holds the component's options with typescript-eslint's parser, which the linter uses to parse
+    /// TypeScript.
     fn of(text: &[u8], value: ast::Span, typescript: &LanguageOptions) -> Option<GenericsSyntax> {
         let (before, after) = GenericsSyntax::AROUND;
         let program = [before, value.of(text), after].concat();
@@ -1828,9 +1845,9 @@ impl GenericsSyntax {
         found
     }
 
-    /// Whether typescript-eslint may take the value that [`GenericsSyntax::of`] refuses in a module: the parser here reads its
-    /// top level in the await context, where TypeScript 5 parses a statement again only for an `await` outside of types. In a
-    /// script the parser here takes it.
+    /// True if typescript-eslint may accept a value that [`GenericsSyntax::of`] rejects in a module: the native parser
+    /// reads its top level in the await context, where TypeScript 5 only reparses a statement for an `await` outside of
+    /// types. In a script the native parser accepts it.
     fn may_be_taken(text: &[u8], value: ast::Span, typescript: &LanguageOptions) -> bool {
         let script = LanguageOptions {
             source_type: SourceType::Script,
@@ -1842,7 +1859,7 @@ impl GenericsSyntax {
     }
 }
 
-/// The `generics` of the instance script that `dialect` reads as type parameters, and where each of them is.
+/// The instance script's `generics` that `dialect` reads as type parameters, and each one's position.
 fn generics_of(tree: &Tree<'_>, dialect: &Dialect) -> Option<crate::svelte_summary::Generics> {
     let generics = dialect.generics.as_ref()?;
     let Kind::Script { attributes, .. } = &tree[tree.instance?].kind else {
@@ -1861,8 +1878,8 @@ fn generics_of(tree: &Tree<'_>, dialect: &Dialect) -> Option<crate::svelte_summa
     })
 }
 
-/// The text of an attribute that is one text: `lang="ts"`. `None` for any other value, which is `undefined` to
-/// svelte-eslint-parser.
+/// The text of an attribute whose value is a single text, like `lang="ts"`. `None` for any other value, which
+/// svelte-eslint-parser sees as `undefined`.
 fn text_of<'a>(tree: &Tree<'a>, value: &Value) -> Option<&'a [u8]> {
     match value.parts() {
         [only] => match &tree[*only].kind {
@@ -1876,8 +1893,8 @@ fn text_of<'a>(tree: &Tree<'a>, value: &Value) -> Option<&'a [u8]> {
     }
 }
 
-/// `getParserForLang`: the name of the parser of the scripts. `None`: espree. `names`: of those that `parser` maps to, where
-/// the options cannot say them.
+/// `getParserForLang`: the name of the scripts' parser. `None` means espree. `names` covers the parsers that `parser`
+/// maps to, where the options can't name them.
 fn parser_for<'j>(
     parser: Option<&'j Json>,
     names: &'j [(Box<[u8]>, Box<[u8]>)],
@@ -1885,7 +1902,7 @@ fn parser_for<'j>(
 ) -> Option<&'j [u8]> {
     let name = |value: &'j Json| match value {
         Json::String(name) => Some(&name[..]),
-        // A parser object among others, as the configuration describes it.
+        // A parser object among others, as the config describes it.
         object @ Json::Object(_) if is_parser_object(object) => {
             object.get(b"meta")?.get(b"name")?.as_str()
         }
@@ -1912,21 +1929,21 @@ fn is_parser_object(value: &Json) -> bool {
     value.get(b"parseForESLint").is_some() || value.get(b"parse").is_some()
 }
 
-/// `isTypeScript` of svelte-eslint-parser, for a parser that is named. A path that has one of the names in it is taken to be
-/// that package; svelte-eslint-parser reads its `package.json`.
+/// svelte-eslint-parser's `isTypeScript`, for a named parser. A path containing one of the names is assumed to be that
+/// package, where svelte-eslint-parser reads its `package.json`.
 fn is_typescript_parser(name: &[u8]) -> bool {
     let name = without_version(name);
     let names: [&[u8]; 3] = [
         b"@typescript-eslint/parser",
         b"typescript-eslint-parser-for-extra-files",
-        // `meta.name` of the parser object of typescript-eslint.
+        // `meta.name` of typescript-eslint's parser object.
         b"typescript-eslint/parser",
     ];
     names.iter().any(|it| strings::contains(name, it))
 }
 
-/// `isRunesAsParseContext`: `parserOptions.svelteFeatures.runes`, then `runes` of the `compilerOptions` of the Svelte
-/// configuration ([`Contexts::svelte_config`](crate::svelte_context::Contexts::svelte_config)), then `<svelte:options runes>`.
+/// `isRunesAsParseContext`: `parserOptions.svelteFeatures.runes`, then `runes` in the Svelte config's `compilerOptions`
+/// ([`Contexts::svelte_config`](crate::svelte_context::Contexts::svelte_config)), then `<svelte:options runes>`.
 fn runes(tree: &Tree<'_>, text: &[u8], options: &Json, svelte_config: &Json) -> Option<bool> {
     fn option(json: Option<&Json>) -> Option<&Json> {
         json.filter(|it| **it != Json::Null)
@@ -1971,7 +1988,7 @@ fn runes(tree: &Tree<'_>, text: &[u8], options: &Json, svelte_config: &Json) -> 
         })
 }
 
-/// `$$h`, `$$h1`, `$$h2` ..: the first that is in no identifier of `text`, also where it is written with escapes.
+/// `$$h`, `$$h1`, `$$h2` ..: the first one that's not an identifier in `text`, even one written with escapes.
 fn fresh_name(text: &[u8]) -> Vec<u8> {
     let escaped = escaped_identifiers(text);
     let mut name = b"$$h".to_vec();
@@ -1987,7 +2004,7 @@ fn fresh_name(text: &[u8]) -> Vec<u8> {
     name
 }
 
-/// The identifiers that have `\u` escapes in them, decoded.
+/// The identifiers that contain `\u` escapes, decoded.
 fn escaped_identifiers(text: &[u8]) -> Vec<Vec<u8>> {
     let is_part = |byte: u8| {
         byte.is_ascii_alphanumeric()
@@ -2009,7 +2026,7 @@ fn escaped_identifiers(text: &[u8]) -> Vec<Vec<u8>> {
     found
 }
 
-/// `\uXXXX` and `\u{X}` as the characters that they are.
+/// Decodes `\uXXXX` and `\u{X}` to their characters.
 fn decoded(identifier: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(identifier.len());
     let mut at = 0;
@@ -2040,50 +2057,50 @@ fn decoded(identifier: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The program that a component is lowered to.
+/// The program a component is lowered to.
 #[derive(Default)]
 pub(crate) struct Virtual {
     pub(crate) text: Vec<u8>,
-    /// In the order of the program, one after the other.
+    /// In program order, one after another.
     segments: Vec<Segment>,
-    /// The length of the component.
+    /// The component's length.
     original_len: u32,
-    /// The scripts, where they are in the program, and whether they are `context="module"`.
+    /// The scripts' spans in the program, and whether each is `context="module"`.
     scripts: Vec<(Span, bool)>,
-    /// What is written in block comments of markup: ranges of the component, in order.
+    /// The component ranges written in markup block comments, in order.
     markups: Vec<(u32, u32)>,
-    /// The patterns that are the values of `let:`: they are in markup, and their copies are code.
+    /// The `let:` value patterns. They're in markup, and their copies are code.
     lets: Vec<(u32, u32)>,
-    /// Where glue starts that a node starts in which rules see: [`View::show_at`].
+    /// The starts of glue where a node visible to rules starts. See [`View::show_at`].
     shown: Vec<u32>,
-    /// Line comments that end scripts, which glue holds in a block comment.
+    /// Line comments that end scripts, which glue wraps in a block comment.
     line_comments: Vec<Span>,
-    /// Where the restorations at the end start.
+    /// The start of the restorations at the end.
     trailer: u32,
-    /// Where the names of snippets start that are given to components.
+    /// The starts of the names of snippets passed to components.
     given: Vec<u32>,
-    /// Where the names that `bind:` binds start in the component: [`Adjustment::ReadWrite`].
+    /// The component starts of the names that `bind:` binds. See [`Adjustment::ReadWrite`].
     binds: Vec<u32>,
-    /// Code of names of directives, in the component, and what svelte-eslint-parser requires it to be.
+    /// The code of directive names, in the component, and what svelte-eslint-parser requires it to be.
     expected: Vec<(ast::Span, Expected)>,
-    /// Where the nodes start whose scopes stand for nodes of the component, and those: [`Lowered`].
+    /// The starts of the nodes whose scopes stand for component nodes, and those component nodes. See [`Lowered`].
     pub(crate) scope_owners: Vec<(u32, Id, Of)>,
 }
 
-/// What svelte-eslint-parser requires of the code of the name of a directive, which it parses once more. It throws on the
-/// first that is something else.
+/// What svelte-eslint-parser requires the code of a directive's name to be when it parses it again. It throws on the
+/// first one that isn't.
 #[derive(Clone, Copy)]
 enum Expected {
     /// `buildExpressionTypeChecker`: one of these types, for the names of `use:`, `animate:` and transitions.
     Js(&'static [&'static str]),
-    /// `processDirectiveExpression`: the `Identifier` that Svelte has for the name of `bind:x` and `class:x`.
+    /// `processDirectiveExpression`: the `Identifier` Svelte has for the name in `bind:x` and `class:x`.
     Identifier,
-    /// `convertStyleDirective`: an `Identifier`, for the name of `style:x`.
+    /// `convertStyleDirective`: an `Identifier`, for the name in `style:x`.
     StyleKey,
 }
 
 impl Expected {
-    /// What svelte-eslint-parser says about code of type `found`, if it refuses that.
+    /// svelte-eslint-parser's error for code of type `found`, if it rejects that.
     fn refusal(self, found: &str) -> Option<Vec<u8>> {
         let text = match self {
             Expected::Js(types) if !types.contains(&found) => {
@@ -2127,9 +2144,10 @@ impl Virtual {
         });
     }
 
-    /// Whether the markup has code, which svelte-eslint-parser writes behind the scripts (`ScriptsSourceCode.addLet`): what
-    /// of the component the program has as code, besides the scripts, the markup, a byte order mark and the restorations at
-    /// the end. A copy is code wherever it is copied from: what `let:` declares, and the parameters of `generics`.
+    /// True if the markup has code, which svelte-eslint-parser writes after the scripts (`ScriptsSourceCode.addLet`):
+    /// parts of the component that the program has as code, other than the scripts, the markup, a byte order mark and
+    /// the restorations at the end. A copy counts as code wherever it's copied from: `let:` declarations and the
+    /// parameters of `generics`.
     fn has_markup_code(&self) -> bool {
         let is_in_script =
             |at: u32| (self.scripts.iter()).any(|it| it.0.start <= at && at < it.0.end);
@@ -2147,7 +2165,7 @@ impl Virtual {
         })
     }
 
-    /// [`Virtual::markups`] without the patterns of `let:`, whose tokens are those of code.
+    /// [`Virtual::markups`] without the `let:` patterns, whose tokens are code tokens.
     fn markups_without_lets(&self) -> Vec<(u32, u32)> {
         let mut out = Vec::with_capacity(self.markups.len());
         let mut lets = self.lets.clone();
@@ -2162,7 +2180,7 @@ impl Virtual {
                     out.push((at, from));
                 }
                 at = at.max(to);
-                // It goes on in the next range.
+                // It continues in the next range.
                 if to > end {
                     break;
                 }
@@ -2185,8 +2203,8 @@ impl Virtual {
             .is_some_and(|it| it.piece == Piece::Glue)
     }
 
-    /// Whether a report at `span` is about glue: it starts in glue that does not follow what is written, or it is all glue.
-    /// A call of the helper or a callback starts where glue does, behind other glue.
+    /// True if a report at `span` is about glue: it starts in glue that doesn't follow source text, or it's all glue. A
+    /// call to the helper or a callback starts where glue starts, after other glue.
     pub(crate) fn is_synthetic(&self, span: Span) -> bool {
         if !self.is_glue(span.start) {
             return false;
@@ -2204,13 +2222,13 @@ impl Virtual {
         true
     }
 
-    /// Where the start of something at `offset` of the program is in the component.
+    /// The component position of a start at `offset` in the program.
     fn start_of(&self, offset: u32) -> u32 {
         self.segment_at(offset)
             .map_or(self.original_len, |it| it.place_of(offset))
     }
 
-    /// Where the end of something at `offset` of the program is in the component: behind the byte before it.
+    /// The component position of an end at `offset` in the program: right after the byte before it.
     fn end_of(&self, offset: u32) -> u32 {
         match offset.checked_sub(1).and_then(|it| self.segment_at(it)) {
             Some(segment) if segment.piece == Piece::Glue => segment.from,
@@ -2219,8 +2237,8 @@ impl Virtual {
         }
     }
 
-    /// The range of the component that a fix at `span` of the program changes. `None`: it changes glue. In a copy, it changes
-    /// what is copied, as svelte-eslint-parser has the copied code where it is written.
+    /// The component range that a fix at `span` in the program changes. `None` if it changes glue. In a copy, it
+    /// changes the copied text, because svelte-eslint-parser has the copied code at its source position.
     fn original_span(&self, span: Span) -> Option<Span> {
         let copy = self
             .segment_at(span.start)
@@ -2254,7 +2272,7 @@ impl Virtual {
         Some(Span::new(self.start_of(span.start), self.end_of(span.end)))
     }
 
-    /// `fix` without the glue at its ends that it writes again as it is, such as the `;` behind a `{let x = 1}`.
+    /// `fix` without the glue at its ends that it rewrites unchanged, such as the `;` after a `{let x = 1}`.
     fn without_glue_around(&self, mut fix: Fix) -> Fix {
         while let Some(segment) = self
             .segment_at(fix.span.start)
@@ -2297,9 +2315,10 @@ impl Virtual {
         fix
     }
 
-    /// `fix`, which starts and ends in what is written, in the places of the component `original`, where it writes the glue in
-    /// it again as it is: the glue of a line comment that ends a script, or the `;` that ends the scripts, which a fix of a
-    /// statement copies. A [stand-in](Piece::StandIn) that it writes again is what it stands in for. `None`: it changes glue.
+    /// `fix`, which starts and ends in source text, translated to positions in the component `original`, where it
+    /// rewrites the glue inside it unchanged: the glue of a line comment that ends a script, or the `;` that ends the
+    /// scripts, which a fix of a statement copies. A [stand-in](Piece::StandIn) that it rewrites becomes the text it
+    /// stands for. `None` if it changes glue.
     fn without_glue_within(&self, fix: &Fix, original: &[u8]) -> Option<Fix> {
         let span = fix.span;
         let is_written = |at: u32| {
@@ -2318,7 +2337,7 @@ impl Virtual {
             .take(most)
             .take_while(|(a, b)| a == b)
             .count();
-        // The bytes of `new` that are glue or stand-ins, which it has where `old` has them, and what they are in the component.
+        // The bytes of `new` that are glue or stand-ins, which it has where `old` has them, and their component text.
         let mut replaced: Vec<(std::ops::Range<usize>, &[u8])> = Vec::new();
         let mut at = span.start;
         while at < span.end {
@@ -2358,7 +2377,7 @@ impl Virtual {
         Some(Fix { span, text })
     }
 
-    /// Whether glue is in `span` of the program.
+    /// True if `span` in the program contains glue.
     fn has_glue_within(&self, span: Span) -> bool {
         let first = self.segments.partition_point(|it| it.end() <= span.start);
         (self.segments.get(first..).unwrap_or_default().iter())
@@ -2366,8 +2385,8 @@ impl Virtual {
             .any(|it| it.piece == Piece::Glue)
     }
 
-    /// Puts `message`, which a rule reported in the program `file`, where it is in the component. One that is in the component
-    /// already stays where it is.
+    /// Moves `message`, which a rule reported in the program `file`, to its position in the component. A message that's
+    /// already in the component stays where it is.
     fn to_original(&self, message: &mut LintMessage, file: &File<'_>, places: &Places<'_>) {
         let domain = std::mem::replace(&mut message.domain, Domain::Original);
         message.anchor = None;
@@ -2420,8 +2439,8 @@ impl Virtual {
             .collect();
     }
 
-    /// `message`, which is about the component, as it is merged with what the rules report about the program `file`: where it
-    /// starts in the program is its [anchor](LintMessage::anchor).
+    /// `message`, which is about the component, prepared for merging with the rules' reports about the program `file`:
+    /// its start in the program is its [anchor](LintMessage::anchor).
     fn anchored(&self, message: &LintMessage, file: &File<'_>, places: &Places<'_>) -> LintMessage {
         let anchor = (message.line != 0)
             .then(|| self.place_in_program((message.line, message.column), file, places));
@@ -2432,7 +2451,7 @@ impl Virtual {
         }
     }
 
-    /// Where the line and column of the component `places` are in the program `file`.
+    /// The position in the program `file` of the component line and column in `places`.
     fn place_in_program(
         &self,
         (line, column): (u32, u32),
@@ -2446,7 +2465,7 @@ impl Virtual {
         (at.line, at.column + 1)
     }
 
-    /// What rules see of the program, which is made of the component `original` with `plan`.
+    /// The part of the program that rules see, built from the component `original` with `plan`.
     fn view(&self, original: &[u8], plan: &Plan) -> View {
         let mut view = View::new(original, self.segments.clone());
         for &at in &self.shown {
@@ -2481,7 +2500,7 @@ impl Virtual {
         view
     }
 
-    /// Replaces each of `offsets`, which are in order and written in the component, by where it is in the program.
+    /// Replaces each of `offsets`, which are sorted component offsets of source text, with its program offset.
     fn to_program(&self, offsets: &mut [u32]) {
         let mut original = self
             .segments
@@ -2499,8 +2518,8 @@ impl Virtual {
         }
     }
 
-    /// What svelte-eslint-parser says about the first name of a directive that is not the code it requires ([`Expected`]) in
-    /// the program `file`, and where that starts in the component.
+    /// svelte-eslint-parser's error for the first directive name in the program `file` that isn't the code it requires
+    /// ([`Expected`]), and its start in the component.
     fn refusal<'f>(&self, file: &'f File<'f>) -> Option<(Vec<u8>, u32)> {
         self.expected.iter().find_map(|&(span, expected)| {
             let mut start = [span.start];
@@ -2512,8 +2531,8 @@ impl Virtual {
         })
     }
 
-    /// The range of the component that a fix that removes `span` of the program removes: what is written in it, with the glue
-    /// around. `None`: that is not one range of the component.
+    /// The component range that a fix removing `span` from the program removes: its source text, plus the glue around
+    /// it. `None` if that isn't a single component range.
     fn removed_span(&self, span: Span) -> Option<Span> {
         let first = self.segments.partition_point(|it| it.end() <= span.start);
         let mut removed: Option<(Span, Piece)> = None;
@@ -2537,8 +2556,8 @@ impl Virtual {
         removed.map(|it| it.0)
     }
 
-    /// In a debug build: every byte of `original` is in the program once, in order, a copy is what it copies but for its
-    /// line breaks, and nothing that is made up breaks a line.
+    /// Debug-build check: every byte of `original` is in the program exactly once, in order, a copy matches what it
+    /// copies except for line breaks, and no synthesized code breaks a line.
     fn holds_for(&self, original: &[u8]) -> bool {
         let mut next = 0u32;
         let mut at = 0u32;
@@ -2577,14 +2596,15 @@ impl Virtual {
 const LINE_SEPARATOR: &[u8] = "\u{2028}".as_bytes();
 const PARAGRAPH_SEPARATOR: &[u8] = "\u{2029}".as_bytes();
 
-/// Whether there is a line terminator of ECMAScript in `bytes`.
+/// True if `bytes` contains an ECMAScript line terminator.
 fn breaks_lines(bytes: &[u8]) -> bool {
     strings::index_of_any(bytes, b"\n\r").is_some()
         || strings::contains(bytes, LINE_SEPARATOR)
         || strings::contains(bytes, PARAGRAPH_SEPARATOR)
 }
 
-/// `bytes` with a space for each byte of a line terminator, so that a copy is as long as what it copies and on one line.
+/// `bytes` with a space for each byte of a line terminator, so a copy has the same length as its source and stays on
+/// one line.
 fn without_line_breaks(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
@@ -2604,17 +2624,17 @@ fn without_line_breaks(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// What a lowering adds besides the component, as the program that it was made of first is found to need it.
+/// What a lowering adds besides the component, as the first program built is found to need it.
 #[derive(Default, Clone)]
 struct Plan {
-    /// Where a line comment starts that ends a script: a block comment of glue holds it, so that the markup behind the end
-    /// tag, or the `;` behind the last code of the scripts, is not in it.
+    /// The starts of line comments that end a script. A glue block comment wraps each one, so the markup after the end
+    /// tag, or the `;` after the scripts' last code, isn't part of it.
     line_comments: Vec<u32>,
-    /// The restorations at the end, once the program without them has been looked at.
+    /// The restorations at the end, once the program without them has been inspected.
     trailer: Option<Vec<Part>>,
-    /// Where statements start that svelte-eslint-parser has as nodes of another kind: [`View::retype_at`].
+    /// The starts of statements that svelte-eslint-parser has as nodes of another kind. See [`View::retype_at`].
     retyped: Vec<u32>,
-    /// The repairs of the references that the program is found to need.
+    /// The reference repairs the program turns out to need.
     adjustments: Vec<Adjustment>,
 }
 
@@ -2622,12 +2642,12 @@ struct Plan {
 #[derive(Clone)]
 enum Part {
     Glue(Vec<u8>),
-    /// The text of the component there.
+    /// The component's text at that span.
     Copy(ast::Span),
 }
 
 impl Plan {
-    /// What the program `file`, which `lowered` is, still needs. `None`: nothing, it is linted as it is.
+    /// What the program `file`, which `lowered` describes, still needs. `None` if nothing, so it's linted as is.
     fn revised<'f>(
         &self,
         file: &'f File<'f>,
@@ -2635,7 +2655,7 @@ impl Plan {
         dialect: &Dialect,
     ) -> Option<Plan> {
         let mut line_comments = Vec::new();
-        // Glue in it: the markup behind the end tag, or the `;` behind the last code of the scripts.
+        // Glue inside it: the markup after the end tag, or the `;` after the scripts' last code.
         for comment in file.comments_by_id().filter(|it| !it.is_block()) {
             let span = comment.span();
             let in_script = (lowered.scripts.iter())
@@ -2673,16 +2693,16 @@ struct Restored {
     adjustments: Vec<Adjustment>,
 }
 
-/// svelte-eslint-parser's repairs of the scopes (`analyze-scope.ts`) for the program `file`:
+/// svelte-eslint-parser's scope repairs (`analyze-scope.ts`) for the program `file`:
 ///
-/// - `analyzeStoreScope`: `$x`, which nothing declares, reads `x` where the top level declares it, and is declared. Code at
+/// - `analyzeStoreScope`: an undeclared `$x` reads `x` where the top level declares it, and gets declared, by code at
 ///   the end.
-/// - `analyzeReactiveScope`: what `$: x = ..` assigns at the top level, and nothing declares, is declared, by code at the
-///   end. Its variable does not have the reference that assigns it there. The `$:` is no label.
-/// - `analyzePropsScope`: `export let x`, `export { x }` and `let { x = $bindable() } = $props()` are read and written, in
-///   any script but those with `context="module"`.
+/// - `analyzeReactiveScope`: an undeclared variable that a top-level `$: x = ..` assigns gets declared, by code at the
+///   end. Its variable doesn't have the assigning reference there. The `$:` isn't a label.
+/// - `analyzePropsScope`: `export let x`, `export { x }` and `let { x = $bindable() } = $props()` are read and written,
+///   in any script except `context="module"` ones.
 ///
-/// `analyzeSnippetsScope` is done where a snippet is lowered, and the parameters of `generics` are lowered with the
+/// `analyzeSnippetsScope` happens when a snippet is lowered, and the parameters of `generics` are lowered with the
 /// component.
 fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) -> Restored {
     let top = file.top_level_scope();
@@ -2692,10 +2712,10 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
         .chain(if dialect.runes { &RUNES[..] } else { &[] });
     let is_svelte_global = |name: &[u8]| svelte_globals.clone().any(|it| it.as_bytes() == name);
     let (mut parts, mut retyped, mut adjustments) = (Vec::new(), Vec::new(), Vec::new());
-    // In the order in which they are found, which is that of the code that declares them.
+    // In the order they're found, which is the order of the code that declares them.
     let mut stores: Vec<&[u8]> = Vec::new();
     let mut is_store: bun_sema::util::FxHashSet<&[u8]> = Default::default();
-    // `$x` of a store.
+    // A store's `$x`.
     let store_of = |name: &[u8], declared: &dyn Fn(&[u8]) -> bool| {
         (name.len() > 1
             && name.starts_with(b"$")
@@ -2710,7 +2730,7 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
             stores.push(name);
         }
     }
-    // `$:` at the top level, which assigns what nothing declares.
+    // A top-level `$:` that assigns an undeclared variable.
     let mut reactive: Vec<(&[u8], Span)> = Vec::new();
     let mut is_reactive: bun_sema::util::FxHashSet<&[u8]> = Default::default();
     let targets: Vec<Span> = (file.body().iter())
@@ -2728,7 +2748,7 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
             _ => None,
         })
         .collect();
-    // The targets are of statements one after the other.
+    // The targets belong to consecutive statements.
     let is_in_target = |span: Span| {
         let at = targets.partition_point(|it| it.start <= span.start);
         at.checked_sub(1)
@@ -2747,7 +2767,7 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
             reactive.push((name, span));
         }
     }
-    // The stores of those: `analyzeStoreScope` runs again.
+    // Their stores: `analyzeStoreScope` runs again.
     for reference in file.unresolved_references() {
         let name = reference.name().bytes();
         if store_of(name, &|it| is_reactive.contains(it)).is_some() && is_store.insert(name) {
@@ -2775,7 +2795,7 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
             !*is_module && script.start <= span.start && span.end <= script.end
         })
     };
-    // By name: the code may spell it with escapes.
+    // By name, because the code may spell it with escapes.
     let mut props: Vec<&[u8]> = Vec::new();
     let is_variable = |name: &[u8]| {
         top.get_bytes(name).is_some_and(|symbol| {
@@ -2825,8 +2845,8 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
             _ => {}
         }
     }
-    // The reference that svelte-eslint-parser adds is not one of a value, which typescript-eslint takes for a use as a type.
-    // An exported prop is used anyway.
+    // The reference that svelte-eslint-parser adds isn't a value reference, so typescript-eslint would count it as a
+    // use as a type. An exported prop counts as used either way.
     let mut written: bun_sema::util::FxHashSet<u32> = Default::default();
     for name in props {
         let declared = (top.get_bytes(name))
@@ -2843,8 +2863,8 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
             });
         }
     }
-    // A snippet that is given to a component is read there if something else names it, and declares nothing otherwise.
-    // The first symbol that declares a name at each place.
+    // A snippet passed to a component is read there if something else names it, and otherwise declares nothing. This
+    // holds the first symbol that declares a name at each position.
     let mut declaring: Vec<(u32, Symbol<'_>)> = Vec::new();
     if !lowered.given.is_empty() {
         for symbol in file.symbols() {
@@ -2877,7 +2897,7 @@ fn restorations<'f>(file: &'f File<'f>, lowered: &Virtual, dialect: &Dialect) ->
     }
 }
 
-/// The names in an object pattern of `$props()` whose default is `$bindable()`, at any depth.
+/// The names in a `$props()` object pattern whose default is `$bindable()`, at any depth.
 fn bindables<'f>(pattern: Pat<'f>, out: &mut Vec<&'f [u8]>) {
     let is_bindable = |default: Option<bun_lint::ast::Expr<'_>>| {
         (default
@@ -2914,24 +2934,24 @@ fn bindables<'f>(pattern: Pat<'f>, out: &mut Vec<&'f [u8]>) {
 
 /// What svelte-eslint-parser finds in a component before Svelte parses it (`extractBlocks`).
 struct Parsed<'t> {
-    /// What Svelte parses: the contents of `<template lang="pug">` and other templates that are not HTML are white space.
-    /// The line breaks stay.
+    /// The text Svelte parses: the contents of `<template lang="pug">` and other non-HTML templates are blanked to
+    /// whitespace, keeping line breaks.
     text: std::borrow::Cow<'t, [u8]>,
-    /// Where the contents of the scripts are. A script that ends in another way than `</script>` is markup.
+    /// The spans of the scripts' contents. A script that doesn't end with `</script>` is markup.
     scripts: Vec<(usize, usize)>,
-    /// `ScriptsSourceCode.attrs.lang`: of the scripts, nested ones too, the last one that has a value for it decides.
+    /// `ScriptsSourceCode.attrs.lang`: the last script with a value for it decides, nested scripts included.
     lang: Option<&'t [u8]>,
-    /// Whether the start tags of the blocks are read here as svelte-eslint-parser reads them. One that has an attribute
-    /// that starts with `{`, a value that starts with `{` and is not all one mustache of a name or a path of names
-    /// ([`start_tag`]), a mustache of `lang`, `context`, `module` or `generics`, white space that is not ASCII, one that
-    /// closes itself, one of a template that spells `lang` in another case, and one of a template with a `{` in a value,
-    /// are not.
+    /// True if the blocks' start tags are read here the same way svelte-eslint-parser reads them. They aren't for a
+    /// start tag with an attribute that starts with `{`, a value that starts with `{` and isn't a single mustache of a
+    /// name or a path of names ([`start_tag`]), a mustache in `lang`, `context`, `module` or `generics`, non-ASCII
+    /// whitespace, a self-closing tag, a template that spells `lang` in another case, or a template with a `{` in a
+    /// value.
     is_reproduced: bool,
-    /// Where the start tags of the scripts and styles are that have a mustache, or are not read.
+    /// The positions of script and style start tags that have a mustache or aren't read.
     with_mustaches: Vec<usize>,
-    /// Where those are that have a `{` in a value that is not a mustache.
+    /// The positions of those with a `{` in a value that isn't a mustache.
     with_braces: Vec<usize>,
-    /// Whether a `<script` is where no start tag may start for svelte-eslint-parser, or closes itself, so that it is left in
+    /// True if a `<script` is where svelte-eslint-parser doesn't allow a start tag, or is self-closing, so it's left in
     /// the markup.
     may_leave_a_script: bool,
 }
@@ -2964,9 +2984,9 @@ fn as_parsed(text: &[u8]) -> Parsed<'_> {
             continue;
         };
         let name_end = start + 1 + tag.len();
-        // A template is a block only with a `lang`, as a component `<Template>` is not. However its start tag is read, then it
-        // closes itself, nothing closes it, or what is up to its `</template>` is passed over: where nothing in that could
-        // start another block, it is all the same.
+        // A template is only a block with a `lang`, unlike a `<Template>` component. However its start tag is read,
+        // whether it then closes itself, nothing closes it, or everything up to its `</template>` is skipped: if
+        // nothing in there could start another block, the result is the same.
         if tag == b"template" {
             let close = b"</template>";
             let Some(end) = index_of_ignoring_case(&text[name_end..], close) else {
@@ -2979,7 +2999,7 @@ fn as_parsed(text: &[u8]) -> Parsed<'_> {
         }
         if text.get(name_end) == Some(&b'/') || !is_tag_start(&text[..start]) {
             may_leave_a_script |= tag == b"script";
-            // Svelte may take it for the block at the top level all the same.
+            // Svelte may still treat it as the top-level block.
             let (has_mustache, has_braces) = match start_tag(text, name_end) {
                 Some((attributes, _, has_braces)) => (attributes.iter().any(|it| it.2), has_braces),
                 None => (true, false),
@@ -3062,8 +3082,8 @@ fn as_parsed(text: &[u8]) -> Parsed<'_> {
     }
 }
 
-/// Whether `text`, what follows the name of a template up to its `</template>`, has no start of a block, no comment that goes
-/// on behind it, and no attribute `lang` with a value, in any case.
+/// True if `text`, which follows a template's name up to its `</template>`, has no block start, no comment that
+/// continues past it, and no `lang` attribute with a value, in any case.
 fn is_inert_template(text: &[u8]) -> bool {
     let blocks = [&b"<script"[..], b"<style", b"<template"];
     if blocks
@@ -3086,8 +3106,8 @@ fn is_inert_template(text: &[u8]) -> bool {
         .and_then(|it| index_of_ignoring_case(it, b"lang"))
     {
         let at = from + at;
-        // A name goes on up to `=`, `>` or `\s`, and the next starts right behind a quoted value: `lang` is one unless what
-        // is in front of it is surely part of a longer name.
+        // A name continues up to `=`, `>` or `\s`, and the next one starts right after a quoted value, so this is a
+        // `lang` unless what precedes it is surely part of a longer name.
         let is_name = (at.checked_sub(1).and_then(|it| text.get(it))).is_none_or(|&it| {
             !(it.is_ascii_alphanumeric() || matches!(it, b'-' | b'_' | b':' | b'.'))
         });
@@ -3100,14 +3120,14 @@ fn is_inert_template(text: &[u8]) -> bool {
     true
 }
 
-/// Whether `rest` starts with what `\s` matches.
+/// True if `rest` starts with something `\s` matches.
 fn is_js_space(rest: &[u8]) -> bool {
     strings::js_whitespace_len(rest) > 0
 }
 
-/// `isValidStartTagOpenIndex` of svelte-eslint-parser: before a tag, `/>\s*$|^\s*$/m` matches.
+/// svelte-eslint-parser's `isValidStartTagOpenIndex`: `/>\s*$|^\s*$/m` matches the text before a tag.
 fn is_tag_start(before: &[u8]) -> bool {
-    // ESLint takes the byte order mark off before the parser sees the text.
+    // ESLint strips the byte order mark before the parser sees the text.
     let before = before.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(before);
     let line_break_len = |rest: &[u8]| match rest {
         [b'\n' | b'\r', ..] => 1,
@@ -3124,7 +3144,7 @@ fn is_tag_start(before: &[u8]) -> bool {
             len => at += len,
         }
     };
-    // Where `^` holds, and behind each `>`.
+    // The positions where `^` matches, and after each `>`.
     let starts = (0..before.len()).filter_map(|at| {
         let rest = before.get(at..).unwrap_or_default();
         match rest.first() {
@@ -3135,10 +3155,10 @@ fn is_tag_start(before: &[u8]) -> bool {
     std::iter::once(0).chain(starts).any(reaches_line_end)
 }
 
-/// `parseAttributes` of svelte-eslint-parser: the attributes of the start tag whose name ends at `at`, with their value and
-/// whether that is a mustache, where they end: at `>`, at `/>`, or at the end of `text`, and whether a value has a `{` that
-/// does not start it. `None` where a name starts with `{`, or a value starts with `{` and is not all one mustache of a name
-/// or a path of names that white space, `>` or `/>` follows ([`end_of_reference`]).
+/// svelte-eslint-parser's `parseAttributes`: the attributes of the start tag whose name ends at `at`, each with its
+/// value and whether that's a mustache, the tag's end (at `>`, at `/>`, or at the end of `text`), and whether a value
+/// has a `{` that doesn't start it. `None` if a name starts with `{`, or a value starts with `{` and isn't a single
+/// mustache of a name or a path of names followed by whitespace, `>` or `/>` ([`end_of_reference`]).
 fn start_tag(text: &[u8], mut at: usize) -> Option<(Vec<Attribute<'_>>, usize, bool)> {
     let rest = |at: usize| text.get(at..).unwrap_or_default();
     let (mut attributes, mut has_braces) = (Vec::new(), false);
@@ -3150,7 +3170,7 @@ fn start_tag(text: &[u8], mut at: usize) -> Option<(Vec<Attribute<'_>>, usize, b
         if rest(at).first() == Some(&b'{') {
             return None;
         }
-        // `parseAttributeKey`: the first byte is in the name, whatever it is.
+        // `parseAttributeKey`: the first byte is part of the name, whatever it is.
         let name_start = at;
         at += 1;
         while !ends_start_tag(rest(at))
@@ -3180,9 +3200,9 @@ fn start_tag(text: &[u8], mut at: usize) -> Option<(Vec<Attribute<'_>>, usize, b
         };
         let (value, end) = match (quote, end) {
             (Some(_), Some(close)) => (text.get(body..close), close + 1),
-            // The value has the quote that opens it.
+            // The value includes its opening quote.
             (Some(_), None) => (text.get(at..), text.len()),
-            // The first byte is in the value, whatever it is.
+            // The first byte is part of the value, whatever it is.
             (None, _) => {
                 let mut end = body + 1;
                 while !ends_start_tag(rest(end)) && !starts_with_space(rest(end)) {
@@ -3191,8 +3211,9 @@ fn start_tag(text: &[u8], mut at: usize) -> Option<(Vec<Attribute<'_>>, usize, b
                 (text.get(at..end), end)
             }
         };
-        // A mustache is read alike only as a name that is the whole value, where the start tag goes on behind it. Svelte
-        // parses every other `{` of a value too (`read_sequence`), but in a start tag of a block at the top level.
+        // A mustache is only read the same way if it's a name that makes up the whole value and the start tag continues
+        // after it. Svelte parses every other `{` in a value too (`read_sequence`), but only in a top-level block's
+        // start tag.
         let is_mustache = rest(body).first() == Some(&b'{');
         if is_mustache {
             let behind = end_of_reference(text, body).map(|it| it + usize::from(quote.is_some()));
@@ -3209,12 +3230,12 @@ fn start_tag(text: &[u8], mut at: usize) -> Option<(Vec<Attribute<'_>>, usize, b
     }
 }
 
-/// An attribute of a start tag: its name, its value, and whether that is a mustache.
+/// A start tag's attribute: its name, its value, and whether that's a mustache.
 type Attribute<'t> = (&'t [u8], Option<&'t [u8]>, bool);
 
-/// Behind the `}` of the mustache at `at`, if it holds only a name or a path of names, `a` or `a.b.c`, whose first is no
-/// reserved word: then svelte-eslint-parser (`parseAttributeMustache`) and Svelte read the same reference there. Names are
-/// ASCII here, and white space or comments in the braces are not read.
+/// The position after the `}` of the mustache at `at`, if it holds only a name or a path of names, `a` or `a.b.c`,
+/// whose first name isn't a reserved word. Then svelte-eslint-parser (`parseAttributeMustache`) and Svelte read the
+/// same reference there. Names are ASCII here, and whitespace or comments inside the braces aren't supported.
 fn end_of_reference(text: &[u8], at: usize) -> Option<usize> {
     let start = at + 1;
     let mut at = start;
@@ -3236,7 +3257,7 @@ fn end_of_reference(text: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// Whether `name` is a reserved word of JavaScript in a module, or `null`, `true` or `false`.
+/// True if `name` is a JavaScript reserved word in a module, or `null`, `true` or `false`.
 fn is_reserved_word(name: &[u8]) -> bool {
     matches!(
         name,
@@ -3289,7 +3310,7 @@ fn is_reserved_word(name: &[u8]) -> bool {
     )
 }
 
-/// Whether a start tag ends where `rest` starts, for svelte-eslint-parser.
+/// True if a start tag ends where `rest` starts, for svelte-eslint-parser.
 fn ends_start_tag(rest: &[u8]) -> bool {
     matches!(rest, [] | [b'>', ..] | [b'/', b'>', ..])
 }
@@ -3298,32 +3319,32 @@ fn starts_with_space(rest: &[u8]) -> bool {
     rest.first().is_some_and(u8::is_ascii_whitespace)
 }
 
-/// Where the white space from `at` on ends.
+/// The end of the whitespace starting at `at`.
 fn skip_spaces(text: &[u8], at: usize) -> usize {
     at + run(text.get(at..).unwrap_or_default(), |it| {
         it.is_ascii_whitespace()
     })
 }
 
-/// Where the tokenizer of [`markup_tokens`] is.
+/// The state of [`markup_tokens`]' tokenizer.
 #[derive(Copy, Clone)]
 enum Markup {
     Text,
-    /// After the keyword of a block, before its `}`.
+    /// After a block's keyword, before its `}`.
     Mustache,
-    /// In a start tag or an end tag. `is_style`: of `<style>`. `is_value_next`: behind a `=`.
+    /// In a start or end tag. `is_style` is true for `<style>`, `is_value_next` after a `=`.
     Tag {
         is_style: bool,
         is_value_next: bool,
     },
-    /// In the quoted value of an attribute.
+    /// In an attribute's quoted value.
     Value {
         quote: u8,
         is_style: bool,
     },
 }
 
-/// How many bytes `rest` starts with that `is_part` holds for.
+/// The number of leading bytes of `rest` that `is_part` holds for.
 fn run(rest: &[u8], is_part: impl Fn(u8) -> bool) -> usize {
     rest.iter().take_while(|&&it| is_part(it)).count()
 }
@@ -3332,10 +3353,10 @@ fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || byte >= 0x80
 }
 
-/// The tokens that svelte-eslint-parser makes of the markup of the component `text` (its converters and `extractTokens`):
-/// names of elements and attributes, words of text, values of attributes, the contents of `<style>`, the keywords of blocks,
-/// HTML comments, and a token for each other character. `markups`: where the markup is, in order. What is between is code,
-/// whose tokens are those of the program.
+/// The tokens svelte-eslint-parser creates for the markup of the component `text` (its converters and `extractTokens`):
+/// element and attribute names, text words, attribute values, the contents of `<style>`, block keywords, HTML comments,
+/// and a token for each other character. `markups` holds the markup ranges, in order. Everything in between is code,
+/// whose tokens are the program's.
 fn markup_tokens(text: &[u8], markups: &[(u32, u32)]) -> Vec<(u32, u32, TokenKind)> {
     let mut out: Vec<(u32, u32, TokenKind)> = Vec::new();
     let mut state = Markup::Text;
@@ -3505,8 +3526,8 @@ fn index_of_ignoring_case(text: &[u8], part: &[u8]) -> Option<usize> {
     })
 }
 
-/// The program of the component `text`, whose tree is `tree`, which Svelte has made of `parsed`. `None`: it cannot be
-/// lowered, as it is nested too deeply.
+/// The program for the component `text`, whose tree `tree` Svelte built from `parsed`. `None` if it can't be lowered
+/// because it's nested too deeply.
 fn lower(
     text: &[u8],
     parsed: &Parsed<'_>,
@@ -3533,7 +3554,7 @@ fn lower(
         is_broken: false,
         snippets: Vec::new(),
     };
-    // ESLint takes off a byte order mark. It stays where it is, so that every offset is one of the file.
+    // ESLint strips a byte order mark. Here it stays in place, so every offset is a file offset.
     if text.starts_with(b"\xEF\xBB\xBF") {
         lowering.take(3);
     }
@@ -3558,25 +3579,26 @@ fn lower(
     Some(lowering.out)
 }
 
-/// How many elements and blocks of the markup can be inside each other. What else is in the innermost is no level.
+/// The maximum nesting depth of markup elements and blocks. Other content of the innermost one doesn't count as a
+/// level.
 const DEEPEST: u32 = 2000;
 
 struct Lowering<'t, 'a> {
     text: &'t [u8],
-    /// What the names of the tree are in: [`Parsed::text`].
+    /// The text the tree's names point into: [`Parsed::text`].
     parsed: &'t [u8],
     scripts: &'t [(usize, usize)],
     tree: &'t Tree<'a>,
     out: Virtual,
-    /// The next byte of the component that has not been written.
+    /// The next component byte that hasn't been written.
     next: usize,
     helper: &'t [u8],
     plan: &'t Plan,
     depth: u32,
     stack: bun_core::StackCheck,
-    /// Something was in the wrong place, or too deep.
+    /// True if something was in the wrong place, or nested too deeply.
     is_broken: bool,
-    /// Where the name of each snippet is, in the component and in the program.
+    /// The position of each snippet's name, in the component and in the program.
     snippets: Vec<(u32, u32)>,
 }
 
@@ -3585,7 +3607,7 @@ impl Lowering<'_, '_> {
         self.out.push(Piece::Glue, code, self.next as u32);
     }
 
-    /// A copy of what is at `span`, on one line.
+    /// Copies the text at `span`, on one line.
     fn copy(&mut self, span: ast::Span) {
         let bytes = self.text.get(span.start as usize..span.end as usize);
         let bytes = without_line_breaks(bytes.unwrap_or_default());
@@ -3598,7 +3620,7 @@ impl Lowering<'_, '_> {
         self.glue(b"(");
     }
 
-    /// Writes what is written up to `end` as code.
+    /// Writes the source text up to `end` as code.
     fn take(&mut self, end: usize) {
         let end = end.min(self.text.len());
         if end < self.next {
@@ -3613,7 +3635,7 @@ impl Lowering<'_, '_> {
         self.next = end;
     }
 
-    /// Writes what is written up to `end` in a block comment. A `*/` in it gets a space of glue.
+    /// Writes the source text up to `end` in a block comment. A `*/` in it gets a glue space.
     fn markup(&mut self, end: usize) {
         let end = end.min(self.text.len());
         if end > self.next {
@@ -3622,9 +3644,9 @@ impl Lowering<'_, '_> {
         self.wrap(end, false);
     }
 
-    /// Writes what is written up to `end` in a block comment of glue. `is_read`: it is a line comment at the end of a script,
-    /// which rules read as it is written, so the `/` of a `*/` in it has a [stand-in](Piece::StandIn), where markup gets a
-    /// space of glue.
+    /// Writes the source text up to `end` in a glue block comment. `is_read` is true for a line comment at the end of a
+    /// script, which rules read as written, so the `/` of a `*/` in it gets a [stand-in](Piece::StandIn) where markup
+    /// gets a glue space.
     fn wrap(&mut self, end: usize, is_read: bool) {
         let end = end.min(self.text.len());
         if end <= self.next {
@@ -3644,7 +3666,7 @@ impl Lowering<'_, '_> {
         self.glue(b"*/");
     }
 
-    /// From `start` to `end` as code, with markup before.
+    /// Writes `start` to `end` as code, with markup before it.
     fn code(&mut self, start: usize, end: usize) {
         if start < self.next || end < start {
             self.is_broken = true;
@@ -3654,14 +3676,14 @@ impl Lowering<'_, '_> {
         self.take(end);
     }
 
-    /// Where the white space behind `end` ends.
+    /// The end of the whitespace after `end`.
     fn behind_spaces(&self, end: u32) -> usize {
         let rest = self.text.get(end as usize..).unwrap_or_default();
         end as usize + (rest.len() - rest.trim_ascii_start().len())
     }
 
-    /// `helper(e);`. The white space behind it is code too: a line comment at its end ends there. A sequence stays one
-    /// expression, in a substitution of a template, around which there is nothing that rules see: `helper(`${a, b}`);`.
+    /// `helper(e);`. The whitespace after it is code too, so a line comment at its end ends there. A sequence stays one
+    /// expression, in a template substitution that has nothing around it that rules see: `helper(`${a, b}`);`.
     fn expression(&mut self, e: Expression) {
         match e.kind == ExpressionKind::Sequence {
             true => self.called_with(e, b"`${", b"}`);"),
@@ -3669,12 +3691,12 @@ impl Lowering<'_, '_> {
         }
     }
 
-    /// `helper(a, b);` for the two functions of a `bind:`, which are no sequence ([`is_function_bindings`]).
+    /// `helper(a, b);` for the two functions of a `bind:`, which aren't a sequence ([`is_function_bindings`]).
     fn function_bindings(&mut self, e: Expression) {
         self.called_with(e, b"", b");");
     }
 
-    /// `helper(` and `before`, `e` and the white space behind it, `after`.
+    /// `helper(` and `before`, `e` and the whitespace after it, then `after`.
     fn called_with(&mut self, e: Expression, before: &[u8], after: &[u8]) {
         self.markup(e.outer.start as usize);
         self.call();
@@ -3685,7 +3707,7 @@ impl Lowering<'_, '_> {
         self.glue(after);
     }
 
-    /// `helper(name);` for a name of the markup that is a variable or a member of one.
+    /// `helper(name);` for a markup name that's a variable or a member of one.
     fn name(&mut self, name: &[u8]) {
         let Some(span) = ast::span_in(self.parsed, name) else {
             return;
@@ -3696,7 +3718,7 @@ impl Lowering<'_, '_> {
         }
     }
 
-    /// The name of a directive, which svelte-eslint-parser reads as code whatever it is, and requires to be `expected`.
+    /// A directive's name, which svelte-eslint-parser reads as code whatever it is, and requires to be `expected`.
     fn directive_name(&mut self, name: &[u8], expected: Expected) {
         if let Some(span) = ast::span_in(self.parsed, name) {
             self.out.expected.push((span, expected));
@@ -3704,7 +3726,7 @@ impl Lowering<'_, '_> {
         }
     }
 
-    /// `span` of the component as the argument of a call of the helper.
+    /// `span` of the component as the argument of a helper call.
     fn called(&mut self, span: ast::Span) {
         self.markup(span.start as usize);
         self.call();
@@ -3718,13 +3740,13 @@ impl Lowering<'_, '_> {
         }
     }
 
-    /// The node that starts here has a scope that stands for `owner`, a node of the tree or a clause of one.
+    /// The node starting here has a scope that stands for `owner`, a tree node or one of its clauses.
     fn scope(&mut self, owner: (Id, Of)) {
         let at = self.out.text.len() as u32;
         self.out.scope_owners.push((at, owner.0, owner.1));
     }
 
-    /// `{` and `}` around what is in `fragment`, whose scope stands for `owner`.
+    /// `{` and `}` around the contents of `fragment`, whose scope stands for `owner`.
     fn block(&mut self, fragment: Option<ast::FragmentId>, owner: (Id, Of)) {
         if let Some(fragment) = fragment {
             self.scope(owner);
@@ -3740,7 +3762,7 @@ impl Lowering<'_, '_> {
         self.code(span.start as usize, span.end as usize);
     }
 
-    /// Where the `}` is that the tag `id` ends with.
+    /// The position of the `}` that ends the tag `id`.
     fn closing_brace(&mut self, id: Id) -> usize {
         let end = self.tree[id].end as usize;
         match end
@@ -3780,7 +3802,7 @@ impl Lowering<'_, '_> {
             Kind::Text { .. } | Kind::Comment { .. } | Kind::StyleSheet { .. } => {}
             Kind::Element(element) => self.element(id, element),
             Kind::ExpressionTag(e) | Kind::HtmlTag(e) | Kind::RenderTag(e) => self.expression(*e),
-            // `const /*{@const */x = 1/*}*/;`: svelte-eslint-parser has a declaration as long as the tag.
+            // `const /*{@const */x = 1/*}*/;`: svelte-eslint-parser's declaration spans the whole tag.
             Kind::ConstTag(declarator, _) => {
                 let brace = self.closing_brace(id);
                 self.out.shown.push(self.out.text.len() as u32);
@@ -3838,7 +3860,7 @@ impl Lowering<'_, '_> {
                         let unused = [self.helper, b"p"].concat();
                         self.glue(&unused);
                     }
-                    // `as item, index`: the comma is code, so that a fix can take `, index` away.
+                    // `as item, index`: the comma is code, so a fix can remove `, index`.
                     let between = self
                         .text
                         .get(self.next..index.start as usize)
@@ -3939,11 +3961,11 @@ impl Lowering<'_, '_> {
                 let virtual_start = self.out.text.len() as u32;
                 let comment = (self.plan.line_comments.iter())
                     .find(|&&it| start <= it as usize && (it as usize) < end);
-                // svelte-eslint-parser trims the white space behind the last code of the scripts, and writes `\n;` in its
-                // place, before the code of the markup. Nodes that end there do not have it. Each script with code ends here
-                // too, as the code of the markup may follow it: [`Context::refusal_of_scripts`] has refused a component in
-                // which a statement goes on into the next script. Before a line comment that ends it, its last statement has
-                // ended.
+                // svelte-eslint-parser trims the whitespace after the scripts' last code, and writes `\n;` in its
+                // place, before the markup's code. Nodes that end there don't include it. Each script with code ends
+                // here too, because the markup's code may follow it: [`Context::refusal_of_scripts`] has rejected any
+                // component in which a statement continues into the next script. The last statement has ended before a
+                // line comment that ends the script.
                 let is_last = self.scripts.last() == Some(&(start, end));
                 let code_end = |end: usize| {
                     let code = self.text.get(start..end).unwrap_or_default();
@@ -3953,7 +3975,7 @@ impl Lowering<'_, '_> {
                     (code_end(end), comment.map(|&it| code_end(it as usize)));
                 let is_ended = is_last || code_end > start;
                 match comment {
-                    // A block comment of glue around it: `/*// ..*/`.
+                    // A glue block comment around it: `/*// ..*/`.
                     Some(&comment) => {
                         if let Some(before) = before_comment.filter(|_| is_ended && !is_last) {
                             self.take(before);
@@ -4014,7 +4036,7 @@ impl Lowering<'_, '_> {
                 expression,
                 ..
             } => {
-                // Svelte has the name of `bind:x` and `class:x` for an `Identifier`, which is checked once it is parsed.
+                // Svelte has an `Identifier` for the name in `bind:x` and `class:x`, which is checked after parsing.
                 let shorthand =
                     expression.filter(|it| Some(it.span) == ast::span_in(self.parsed, name));
                 if let Some(e) = shorthand
@@ -4033,7 +4055,7 @@ impl Lowering<'_, '_> {
                             self.expression(*e);
                         }
                     }
-                    // A name is read and written, though nothing assigns it: `convertBindingDirective`.
+                    // A name is read and written, even though nothing assigns it: `convertBindingDirective`.
                     DirectiveKind::Bind => {
                         if let Some(e) = expression {
                             if e.kind == ExpressionKind::Identifier {
@@ -4050,7 +4072,7 @@ impl Lowering<'_, '_> {
                             self.expression(*e);
                         }
                     }
-                    // The parameters of the callback of the element.
+                    // The parameters of the element's callback.
                     DirectiveKind::Let => {}
                 }
             }
@@ -4073,7 +4095,7 @@ impl Lowering<'_, '_> {
         if element.kind == ElementKind::Component {
             self.name(element.name);
         }
-        // What `let:` declares: the name, or the pattern that is its value.
+        // What `let:` declares: the name, or the pattern in its value.
         let lets: Vec<ast::Span> = (element.attributes.iter())
             .filter_map(|&it| match &tree[it].kind {
                 Kind::Directive {
@@ -4119,14 +4141,14 @@ impl Lowering<'_, '_> {
             self.scope((id, Of::Node));
             self.glue(b"{");
         }
-        // In the scope of what the element declares, as svelte-eslint-parser has them (`nestBlock`).
+        // In the scope of the element's declarations, as svelte-eslint-parser has them (`nestBlock`).
         let mut attributes: Vec<Id> = element.attributes.clone();
         attributes.extend(element.this_definition);
         bun_lint::utils::sort::sort_by_key(&mut attributes, |&it| tree[it].start);
         for &attribute in &attributes {
             self.attribute(attribute);
         }
-        // A snippet that is given to a component is used: `analyzeSnippetsScope`.
+        // A snippet passed to a component is used: `analyzeSnippetsScope`.
         let gives_snippets = matches!(
             element.kind,
             ElementKind::Component | ElementKind::SvelteComponent | ElementKind::SvelteBoundary
@@ -4150,7 +4172,7 @@ impl Lowering<'_, '_> {
     }
 
     /// `type T = Constraint;` for each parameter of `generics`, as svelte-eslint-parser declares them
-    /// (`addGenericTypeAliasDeclaration`), and an alias of the default, which is not named.
+    /// (`addGenericTypeAliasDeclaration`), plus an unnamed alias for the default.
     fn generics(&mut self, generics: &GenericsSyntax) {
         let helper = self.helper;
         for (parameter, number) in generics.parameters.iter().zip(0..) {
@@ -4171,7 +4193,8 @@ impl Lowering<'_, '_> {
         }
     }
 
-    /// A copy of the code at `span`, with a space of glue for each of `comments` in it: a line comment would end the copy.
+    /// Copies the code at `span`, with a glue space for each of `comments` in it, because a line comment would end the
+    /// copy.
     fn copy_without_comments(&mut self, span: ast::Span, comments: &[ast::Span]) {
         let mut start = span.start;
         for comment in comments
