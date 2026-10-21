@@ -707,6 +707,9 @@ let currentListening = null;
 let fileIsSvelte = false;
 // `currentRule.rule.create()` is being called.
 let isCreating = false;
+// What it returned is checked and its listeners are read, which ESLint's `runRules` does outside of what it says of a rule: what
+// throws then is said without one.
+let isReadingListeners = false;
 
 function addListeners(entry, listeners) {
   for (const key of Object.keys(listeners)) {
@@ -959,7 +962,7 @@ function reset() {
   groups = [];
   currentRule = currentNode = currentListening = null;
   fileIsSvelte = false;
-  isCreating = false;
+  isCreating = isReadingListeners = false;
   // Some are left if another rule's `create` or `before` threw. They aren't for the next file.
   afterHooks = [];
   resetScopes();
@@ -1019,10 +1022,12 @@ function lint() {
         ? listenersOfOnce(entry)
         : entry.rule.create(fileContext.extend(entry.own));
     isCreating = false;
+    isReadingListeners = true;
     if (listeners === undefined || listeners === null) {
       throw new Error(`The create() function for rule '${entry.ruleId}' did not return an object.`);
     }
     addListeners(entry, listeners);
+    isReadingListeners = false;
   }
   // `create_on_block` in host.rs: only the rules are made.
   if ((flags & 1024) !== 0) return null;
@@ -1151,6 +1156,7 @@ function respond(kind) {
     if (fileSettings?.freezes)
       return FAILED + JSON.stringify([currentRule?.position ?? null, saidByOxlint(error), line]);
     if (isCreating) return FAILED + JSON.stringify(thrownInCreate(error));
+    if (isReadingListeners) return FAILED + JSON.stringify([null, messageOf(error), null]);
     return FAILED + JSON.stringify([currentRule?.position ?? null, messageOf(error), line]);
   } finally {
     reset();
