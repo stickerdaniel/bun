@@ -6,8 +6,8 @@
 //! A thread that has a VM is a lint thread ([`Crew`]). It reads, parses and lints whole files, and the program's
 //! queries about a file are plain function calls. Files that need JavaScript are handed to these threads
 //! ([`Engine::work_off`]). A thread without a VM that turns out to need one posts a job and waits
-//! ([`Engine::with_vm`]). The typed files, for which ESLint's parser makes programs of TypeScript that take gigabytes,
-//! go to a few VMs only, the lanes ([`Start::expect`]).
+//! ([`Engine::with_vm`]). The typed files, for which ESLint's parser creates TypeScript programs that take gigabytes,
+//! only go to a few VMs, the lanes ([`Start::expect`]).
 //!
 //! The rule that keeps this free of deadlocks: **a thread with a VM never waits for something that can itself wait for
 //! a VM. Other threads may wait for it.** So it never joins a parallel region of the pool
@@ -399,7 +399,7 @@ struct Start {
     is_short: AtomicBool,
     memory: std::sync::OnceLock<usize>,
     cli_args: std::sync::OnceLock<Arc<TransformOptions>>,
-    /// The [`Lanes`], and how many VMs there can be at most. Said by `expect`.
+    /// The [`Lanes`], and the maximum number of VMs. Set by `expect`.
     lanes: Guarded<Lanes>,
     most: AtomicUsize,
 }
@@ -456,13 +456,13 @@ impl Start {
     }
 }
 
-/// What a lane is assumed to take: each keeps the typed programs of all the components it lints, which in a large project
-/// take gigabytes.
+/// The memory a lane is assumed to take: each keeps the typed programs of all the components it lints, which take
+/// gigabytes in a large project.
 const TYPED_LANE: usize = 12_000_000_000;
 
-/// How many lanes lint `typed` files: as many as fit, `lane` bytes each, into the `budget` beside the `untyped` bytes that the
-/// other VMs are assumed to take, no more than `threads`, and no more than one for 16 files. The first VM is one of them, and
-/// lints them when not even one fits.
+/// How many lanes lint `typed` files: as many as fit, `lane` bytes each, into `budget` alongside the `untyped` bytes
+/// the other VMs are assumed to take, at most `threads`, and at most one per 16 files. The first VM is one of them, and
+/// lints them if not even one fits.
 fn lanes_for(budget: usize, untyped: usize, lane: usize, typed: usize, threads: usize) -> Lanes {
     let fit = budget.saturating_sub(untyped) / lane.max(1);
     let most = threads.min(typed.div_ceil(16)).max(1);
@@ -785,7 +785,7 @@ struct Member {
     lent_to: Option<Helper>,
     /// What the program asked for the last file, by [`rules_in_message`].
     requests: HashMap<Vec<u8>, Vec<Request>>,
-    /// Its number among the lanes, if it is one. The first member is lane 0.
+    /// Its lane index, if it's a lane. The first member is lane 0.
     lane: Option<usize>,
 }
 
@@ -813,9 +813,9 @@ struct CrewState {
     is_done_with_heavy: bool,
     /// How many of its helpers have one.
     helpers_with_heavy: usize,
-    /// No typed file is left in `shared`.
+    /// True if no typed file is left in `shared`.
     is_done_with_typed: bool,
-    /// How many members were made lanes. None stops being one, so there are never more than were admitted, freed or not.
+    /// How many members became lanes. None stops being one, so there are never more than were admitted, freed or not.
     lanes: usize,
     /// The member that should run its `exit` handlers now.
     ends: Option<usize>,
@@ -830,7 +830,8 @@ impl CrewState {
         }
     }
 
-    /// How many VMs are busy with heavy or typed files. They don't count towards how many VMs the other files are worth.
+    /// How many VMs are busy with heavy or typed files. They don't count towards how many VMs the other files are
+    /// worth.
     fn heavy_vms(&self) -> usize {
         if self.shared.is_none() {
             return 0;
@@ -847,7 +848,7 @@ impl CrewState {
         !member.is_freed && (is_heavy || is_typed)
     }
 
-    /// Whether the first member is busy with heavy or typed files.
+    /// True if the first member is busy with heavy or typed files.
     fn keeps_the_first(&self) -> bool {
         self.shared.is_some() && !(self.is_done_with_heavy && self.is_done_with_typed)
     }
@@ -922,8 +923,8 @@ impl Crew {
     }
 
     /// Starts members while there's work that no member is going to take soon, and another VM is worth it and fits.
-    /// `Err` if a thread couldn't be started. A lane is started while typed files are left and fewer were made than
-    /// admitted: what it takes was reserved when they were admitted.
+    /// `Err` if a thread couldn't be started. A lane is started while typed files are left and fewer lanes were created
+    /// than admitted: its memory was reserved when they were admitted.
     fn start_more(crew: &Arc<Crew>, state: &mut CrewState) -> Result<(), Vec<u8>> {
         loop {
             let free = |it: &&Member| !it.is_freed && (it.is_idle || it.is_starting());
@@ -1024,7 +1025,8 @@ impl Crew {
                 return Next::Remote(call);
             }
             let shared = (state.shared).filter(|it| state.all[at].done_with != it.number);
-            // One that was started before the typed files were known becomes a lane, while fewer were made than admitted.
+            // A member started before the typed files were known becomes a lane, while fewer were created than
+            // admitted.
             if let Some(shared) = shared
                 && state.all[at].lane.is_none()
                 && state.lanes < self.start.lanes().admitted
@@ -1553,10 +1555,10 @@ mod tests {
         // 64 GB, of which 4 for the other VMs: 5 lanes of 12 GB fit.
         assert_eq!(lanes_for(64 * GB, 4 * GB, 12 * GB, 546, 8), lanes(5));
         assert_eq!(lanes_for(64 * GB, 4 * GB, 12 * GB, 546, 4), lanes(4));
-        // One for 16 files at most.
+        // At most one per 16 files.
         assert_eq!(lanes_for(64 * GB, 0, 12 * GB, 17, 8), lanes(2));
         assert_eq!(lanes_for(64 * GB, 0, 12 * GB, 16, 8), lanes(1));
-        // Not even one fits: the first VM lints them all the same.
+        // Not even one fits, so the first VM lints them anyway.
         assert_eq!(lanes_for(8 * GB, 4 * GB, 12 * GB, 546, 8), lanes(1));
         // No typed files: only the first VM, as without lanes.
         assert_eq!(lanes_for(64 * GB, 0, 12 * GB, 0, 8), lanes(1));

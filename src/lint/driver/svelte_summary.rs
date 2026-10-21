@@ -1,5 +1,6 @@
-//! The component as svelte-eslint-parser 1.9 presents it (`bun_lint::ast::svelte`), made of the tree of the formatter's parser of
-//! Svelte while that is there: its converters (`parser/converts/*.ts`) put into what each kind of node is made of.
+//! The component as svelte-eslint-parser 1.9 presents it (`bun_lint::ast::svelte`), built from the formatter's Svelte
+//! parser tree while that tree is alive: svelte-eslint-parser's converters (`parser/converts/*.ts`), rewritten as the
+//! parts each kind of node consists of.
 //!
 //! Ports parts of svelte-eslint-parser, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -13,11 +14,11 @@ use bun_lint::ast::svelte::{
 };
 use bun_lint::span::Span;
 
-/// What of a node of the tree a node of the component is: the node itself, or a clause of a block.
+/// The part of a tree node that a component node stands for: the node itself, or one of a block's clauses.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Part {
     Node,
-    /// `{:else}` of an `{#if}` or an `{#each}`.
+    /// The `{:else}` of an `{#if}` or an `{#each}`.
     Else,
     /// What an `{#await}` shows while it waits.
     Pending,
@@ -25,7 +26,7 @@ pub(crate) enum Part {
     Catch,
 }
 
-/// The component, and the node of it that each node of the tree and each clause is.
+/// The component, and the component node for each tree node and each clause.
 pub(crate) struct Summary {
     pub(crate) component: Component,
     /// Sorted.
@@ -44,7 +45,7 @@ impl Summary {
     }
 }
 
-/// How many expressions the sequence `text` is: `a, b` is two.
+/// The number of expressions in the sequence `text`: `a, b` has two.
 fn sequence_length(text: &[u8]) -> usize {
     let program = [b"(", text, b");"].concat();
     let code = bun_format::options::Code {
@@ -64,8 +65,8 @@ fn sequence_length(text: &[u8]) -> usize {
     length
 }
 
-/// Whether `e`, the value of a `bind:` in `parsed`, is two functions: svelte-eslint-parser's `isFunctionBindings`, a sequence
-/// of two expressions with only blanks and comments between it and the last `{` before it.
+/// True if `e`, the value of a `bind:` in `parsed`, is two functions: svelte-eslint-parser's `isFunctionBindings`, a
+/// sequence of two expressions with only whitespace and comments between it and the last `{` before it.
 pub(crate) fn is_function_bindings(parsed: &[u8], e: &ast::Expression) -> bool {
     let start = e.span.start as usize;
     let up_to = parsed.get(..(start + 1).min(parsed.len()));
@@ -77,8 +78,8 @@ pub(crate) fn is_function_bindings(parsed: &[u8], e: &ast::Expression) -> bool {
             .is_some_and(|it| sequence_length(it) == 2)
 }
 
-/// Whether `text` is blank without what svelte-eslint-parser takes for comments in it: `//` up to and with the next line break,
-/// `/*` up to the next `*/`.
+/// True if `text` is whitespace once the parts svelte-eslint-parser treats as comments are removed: `//` up to and
+/// including the next line break, and `/*` up to the next `*/`.
 fn is_blank_without_comments(mut text: &[u8]) -> bool {
     loop {
         let (kept, rest) =
@@ -92,7 +93,7 @@ fn is_blank_without_comments(mut text: &[u8]) -> bool {
             [_, b'*', after @ ..] => strings::index_of(after, b"*/").map(|it| it + 4),
             _ => None,
         };
-        // A `/` of no comment stays.
+        // A `/` that doesn't start a comment stays.
         let Some(rest) = comment.and_then(|it| rest.get(it..)) else {
             return false;
         };
@@ -100,8 +101,8 @@ fn is_blank_without_comments(mut text: &[u8]) -> bool {
     }
 }
 
-/// Whether the text `raw` of the markup is white space to JavaScript as Svelte decodes it: `data.trim() === ""`, where `data`
-/// is `decode_character_references(raw, false)`, which makes `&nbsp;` and `&#32;` white space.
+/// True if the markup text `raw` is JavaScript whitespace once Svelte decodes it: `data.trim() === ""`, where `data` is
+/// `decode_character_references(raw, false)`, which turns `&nbsp;` and `&#32;` into whitespace.
 fn is_blank_text(mut raw: &[u8]) -> bool {
     loop {
         let (plain, rest) =
@@ -119,8 +120,8 @@ fn is_blank_text(mut raw: &[u8]) -> bool {
     }
 }
 
-/// The names of the references that Svelte decodes to white space, in the order in which its pattern tries them. No name that
-/// it tries before them starts them.
+/// The names of the references that Svelte decodes to whitespace, in the order its pattern tries them. No name it tries
+/// before them is a prefix of them.
 const WHITE_SPACE_ENTITIES: [&[u8]; 17] = [
     b"NonBreakingSpace;",
     b"VeryThinSpace;",
@@ -141,8 +142,9 @@ const WHITE_SPACE_ENTITIES: [&[u8]; 17] = [
     b"nbsp",
 ];
 
-/// How long the reference at the start of `text`, after its `&`, is, if Svelte decodes it to white space in a text: one of
-/// [`WHITE_SPACE_ENTITIES`], or `#` and a number, with or without `;`, whose code point `validate_code` keeps as white space.
+/// The length of the reference at the start of `text`, after its `&`, if Svelte decodes it to whitespace in a text: one
+/// of [`WHITE_SPACE_ENTITIES`], or `#` and a number, with or without `;`, whose code point `validate_code` keeps as
+/// whitespace.
 fn white_space_reference(text: &[u8]) -> Option<usize> {
     let Some(number) = text.strip_prefix(b"#") else {
         let name = WHITE_SPACE_ENTITIES
@@ -182,7 +184,7 @@ fn of(span: ast::Span) -> Span {
     Span::new(span.start, span.end.max(span.start))
 }
 
-/// The tag of the node or the fragment `id`, of `tags`, which are sorted.
+/// The tag of the node or fragment `id`, from the sorted `tags`.
 fn find(tags: &[(u32, ast::Span)], id: u32) -> Option<Span> {
     let at = tags.partition_point(|it| it.0 < id);
     tags.get(at).filter(|it| it.0 == id).map(|it| of(it.1))
@@ -194,15 +196,15 @@ fn sorted(tags: &[(u32, ast::Span)]) -> Vec<(u32, ast::Span)> {
     tags
 }
 
-/// The `generics` attribute of the instance script that svelte-eslint-parser reads as type parameters, and where each of
-/// them is.
+/// The instance script's `generics` attribute that svelte-eslint-parser reads as type parameters, and each one's
+/// position.
 pub(crate) struct Generics {
     pub(crate) attribute: Id,
     pub(crate) parameters: Vec<Span>,
 }
 
-/// The component `text`, whose tree is `tree`. `parsed`: what the tree's names are in, as long as `text`. `None`: it is nested
-/// deeper than the stack goes.
+/// Summarizes the component `text`, whose tree is `tree`. `parsed` is the text the tree's names point into, as long as
+/// `text`. `None` if it's nested deeper than the stack allows.
 pub(crate) fn summarize(
     text: &[u8],
     parsed: &[u8],
@@ -242,14 +244,14 @@ struct Summarizer<'s, 't> {
     parsed: &'s [u8],
     generics: Option<Generics>,
     ids: Vec<(Id, Part, SvelteId)>,
-    /// By the node or the fragment.
+    /// Keyed by the node or fragment.
     open_tags: Vec<(u32, ast::Span)>,
     end_tags: Vec<(u32, ast::Span)>,
     clause_tags: Vec<(u32, ast::Span)>,
-    /// The `{/if}` of the `{#if}` that the node is in: an `{:else if}` has none of its own.
+    /// The `{/if}` of the `{#if}` that contains the node, because an `{:else if}` has none of its own.
     end_of_if: Option<Span>,
     stack: bun_core::StackCheck,
-    /// A node was left out, as the stack would not have held it.
+    /// True if a node was left out because the stack wouldn't have held it.
     is_too_deep: bool,
 }
 
@@ -279,7 +281,7 @@ impl Summarizer<'_, '_> {
         }
     }
 
-    /// The children of a block: without the texts of white space at either end (`trimChildren`).
+    /// A block's children, without the whitespace texts at either end (`trimChildren`).
     fn block_fragment(&mut self, fragment: FragmentId) {
         let tree = self.tree;
         let is_blank = |id: &&Id| match &tree[**id].kind {
@@ -323,8 +325,9 @@ impl Summarizer<'_, '_> {
         }
     }
 
-    /// `DirectiveKey`: the name and the modifiers of `kind:name|a|b`, which starts at `start`. `code`: the name is code of this
-    /// kind, as that of `use:`, `transition:`, `animate:` and of `style:name` without a value is, else a `SvelteName`.
+    /// `DirectiveKey`: the name and modifiers of `kind:name|a|b`, which starts at `start`. With `code`, the name is
+    /// code of that kind, as for `use:`, `transition:`, `animate:` and a `style:name` without a value. Otherwise it's a
+    /// `SvelteName`.
     fn directive_key(
         &mut self,
         start: u32,
@@ -472,7 +475,7 @@ impl Summarizer<'_, '_> {
                 if is_shorthand {
                     self.builder.flag(SvelteFlags::SHORTHAND);
                 }
-                // `processName` of these: the name is an expression of the program.
+                // `processName` for these: the name is a program expression.
                 let code = match kind {
                     DirectiveKind::Use | DirectiveKind::Animate | DirectiveKind::Transition(..)
                         if !is_shorthand =>
@@ -535,7 +538,7 @@ impl Summarizer<'_, '_> {
         }
     }
 
-    /// `startTag` of what starts at `start` and whose `>` or `/>` is at `end`.
+    /// `startTag` for the node that starts at `start` and whose `>` or `/>` is at `end`.
     fn start_tag(
         &mut self,
         start: u32,
@@ -599,8 +602,8 @@ impl Summarizer<'_, '_> {
         self.builder.close();
     }
 
-    /// The name of a component, `text` at `at`: a variable, or for `A.B.C` a `SvelteMemberExpressionName` for each dot, whose
-    /// object is the one for the dot before, and the first the variable `A`.
+    /// The name of a component, `text` at `at`: a variable, or for `A.B.C` a `SvelteMemberExpressionName` per dot,
+    /// whose object is the one for the previous dot, and the variable `A` for the first.
     fn component_name(&mut self, text: &[u8], at: Span) {
         let mut dots: Vec<u32> = Vec::new();
         let mut from = 0;
@@ -611,7 +614,7 @@ impl Summarizer<'_, '_> {
             dots.push(at.start + (from + dot) as u32);
             from += dot + 1;
         }
-        // The outermost is opened first: it ends where the name does, each inner one at the next dot.
+        // The outermost one is opened first and ends where the name ends. Each inner one ends at the next dot.
         let ends: Vec<u32> = match dots.split_first() {
             Some((_, rest)) => rest.iter().copied().chain([at.end]).collect(),
             None => Vec::new(),
@@ -636,20 +639,20 @@ impl Summarizer<'_, '_> {
         }
     }
 
-    /// Where the last node of `fragment` ends, if it has one: ESLint's `endIndexFromFragment`.
+    /// The end of the last node of `fragment`, if it has one: ESLint's `endIndexFromFragment`.
     fn end_of_fragment(&self, fragment: FragmentId) -> Option<u32> {
         let tree = self.tree;
         tree.fragment(fragment).last().map(|&it| tree[it].end)
     }
 
-    /// Behind the first `}` from `from` on: `ctx.code.indexOf("}", from) + 1`.
+    /// The position after the first `}` from `from` on: `ctx.code.indexOf("}", from) + 1`.
     fn behind_brace(&self, from: u32) -> u32 {
         let rest = self.parsed.get(from as usize..).unwrap_or_default();
         strings::index_of_char_usize(rest, b'}').map_or(0, |it| from + it as u32 + 1)
     }
 
-    /// `{:else}` of `block`, for `fragment`, which is at `close_start` without a tag of its own. Without children the one of an
-    /// `{#each}` is empty, and that of an `{#if}` ends with its tag.
+    /// The `{:else}` of `block`, for `fragment`, which is at `close_start` without its own tag. Without children an
+    /// `{#each}`'s is empty, and an `{#if}`'s ends with its tag.
     fn else_block(&mut self, block: Id, fragment: FragmentId, close_start: u32, is_each: bool) {
         let clause = self.clause_tag(fragment);
         let start = clause.map_or(close_start, |it| it.start);
@@ -664,7 +667,7 @@ impl Summarizer<'_, '_> {
                 }
             )
         });
-        // An `{:else if}` ends where the block in it does.
+        // An `{:else if}` ends where its inner block ends.
         let end = match (else_if, self.end_of_fragment(fragment)) {
             (Some(&it), _) => tree[it].end,
             (None, Some(end)) => end,
@@ -809,7 +812,7 @@ impl Summarizer<'_, '_> {
                 then,
                 catch,
             } => {
-                // Each clause from its tag on, but the one that the opening tag has, which has no tag of its own.
+                // Each clause from its tag on, except the one the opening tag has, which has no tag of its own.
                 let clauses = [
                     (
                         *pending,
@@ -857,8 +860,8 @@ impl Summarizer<'_, '_> {
                         continue;
                     };
                     let start = clause.map_or(node.start, |it| it.start);
-                    // Without children it ends with its tag: behind the first `}` after the expression of the block, the
-                    // pattern of the clause, or `{:then` and `{:catch`.
+                    // Without children it ends with its tag: after the first `}` following the block's expression, the
+                    // clause's pattern, or `{:then` and `{:catch`.
                     let end = self.end_of_fragment(fragment).unwrap_or_else(|| {
                         self.behind_brace(match (part, pattern) {
                             (Part::Pending, _) => expression.span.end,
@@ -910,7 +913,7 @@ impl Summarizer<'_, '_> {
                     let start = name.end + open as u32 + 1;
                     let end = end_of_parameters.saturating_sub(1);
                     let written = self.parsed.get(start as usize..end as usize);
-                    // Without parameters there is no node.
+                    // Without parameters there's no node.
                     if written.is_some_and(|it| !strings::trim_js_whitespace(it).is_empty()) {
                         self.builder
                             .code(Role::Params, span(start, end), CodeKind::Parameters);
@@ -968,7 +971,7 @@ impl Summarizer<'_, '_> {
         }
     }
 
-    /// The tags of a block, which are no nodes.
+    /// A block's tags, which aren't nodes.
     fn parts(&mut self, open_tag: Option<Span>, end_tag: Option<Span>) {
         if let Some(open_tag) = open_tag {
             self.builder.part(Role::OpenTag, open_tag);

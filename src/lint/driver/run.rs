@@ -208,8 +208,8 @@ enum Needs {
     Engine,
     /// A rule or processor for which the engine has to run the config file and everything it imports.
     Configuration,
-    /// A component of Svelte, or a module of Svelte, whose [residual](crate::svelte::Residual) has ESLint's parser make a
-    /// program of TypeScript. Each lane keeps its own programs: see [`Work::typed`]. One of at least [`HEAVY`] bytes is a
+    /// A Svelte component or module whose [residual](crate::svelte::Residual) has ESLint's parser create a TypeScript
+    /// program. Each lane keeps its own programs: see [`Work::typed`]. One of at least [`HEAVY`] bytes is a
     /// [`Needs::Program`].
     Typed,
     /// A file of at least [`HEAVY`] bytes, which makes an engine's memory grow.
@@ -289,15 +289,15 @@ impl Work for Files<'_> {
     }
 }
 
-/// `typed_by_comments`: the paths of the files whose comments make their residual typed
+/// `typed_by_comments` holds the paths of the files whose comments make their residual typed
 /// ([`crate::svelte::is_typed_by_comments`]).
 fn needs(target: &Target, typed_by_comments: &FxHashSet<&[u8]>) -> Needs {
     let Status::Matched(config) = &target.status else {
         return Needs::Nothing;
     };
-    // On a component that is linted here ESLint runs only the rules that only it runs, with every other rule of a JavaScript
-    // plugin beside them. It is asked for a program of TypeScript only for those that read types. Where it runs none, the
-    // rules of JavaScript plugins run in an engine here.
+    // On a natively linted component, ESLint runs only the rules that only it can run, plus every other JavaScript
+    // plugin rule. It's only asked for a TypeScript program for the ones that read types. If it runs none, the
+    // JavaScript plugin rules run in a native engine.
     let is_component = crate::svelte::is_native(&target.path, config);
     let residual = match is_component {
         true => crate::svelte::Residual::of(config),
@@ -310,7 +310,7 @@ fn needs(target: &Target, typed_by_comments: &FxHashSet<&[u8]>) -> Needs {
         _ if typed_by_comments.contains(&target.path[..]) => return Needs::Typed.or_program(target),
         None if is_component && !has_hosted_rules => return Needs::Nothing,
         Some(residual) if residual.is_typed => return Needs::Typed.or_program(target),
-        // A rule in the host that asks for parser services runs in ESLint, which then makes a program.
+        // A hosted rule that asks for parser services runs in ESLint, which then creates a program.
         _ if has_hosted_rules && config.language.wants_types => {
             return Needs::Typed.or_program(target);
         }
@@ -1034,14 +1034,14 @@ impl Run<'_> {
             };
             loader.warn(&[b"Skipped ", &count, rules, remedy, them]);
         }
-        // The programs of types of components are checked all at once. Where one is refused, ESLint lints the component with
+        // The components' typed programs are checked together. If one is rejected, ESLint lints the component with
         // types.
         let refused = context.prefill_types_of(
             &supported,
             &|target, config| loader.wants_types(&target.loaded, config),
             &|count, work| pool.for_each(count, 1, work),
         );
-        // A program is made only on a lane, so these are found before any file is linted.
+        // A program is only created on a lane, so these are found before any file is linted.
         let typed_by_comments: FxHashSet<&[u8]> = (supported.iter())
             .filter(|it| {
                 crate::svelte::is_typed_by_comments(it, self.options.inline_config)

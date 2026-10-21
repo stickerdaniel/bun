@@ -70,7 +70,7 @@ impl Host for Tester<'_> {
 }
 
 impl Tester<'_> {
-    /// Calls `then` with what `bun lint` lints `case` with once it has found the file and its configuration.
+    /// Calls `then` with the context `bun lint` lints `case` with, once it has found the file and its config.
     fn in_context<T>(
         &self,
         case: &Case<'_>,

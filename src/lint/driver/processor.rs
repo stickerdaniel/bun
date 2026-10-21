@@ -22,7 +22,7 @@ struct Text<'t> {
     physical_path_len: usize,
     text: &'t [u8],
     fixes: Fixes,
-    /// Only these rules run: see [`js_plugin::Text::only`].
+    /// Only these rules run. See [`js_plugin::Text::only`].
     only: Option<&'t Residual>,
 }
 
@@ -273,12 +273,12 @@ impl Context<'_, '_> {
         }
     }
 
-    /// Lints `text` as the component at `path`, as ESLint does with svelte-eslint-parser: the rules here on the program that it
-    /// is lowered to, and `residual` in ESLint's own `Linter`, merged before the comments of the file are applied. The
-    /// processor of eslint-plugin-svelte runs here ([`crate::svelte::processes_here`]); another `processor` is given all of
-    /// that, once for each text. Where the component is not read here as Svelte reads it, ESLint lints it with all its rules,
-    /// through the processor that is configured. `again`: see [`LintOptions::again`]. Where a rule in the host [needs
-    /// services](crate::svelte::NeedsServices) on what is linted, ESLint lints that again with all of them.
+    /// Lints `text` as the component at `path`, the way ESLint does with svelte-eslint-parser: the native rules on the
+    /// program it's lowered to, and `residual` in ESLint's own `Linter`, merged before the file's comments are applied.
+    /// eslint-plugin-svelte's processor runs natively ([`crate::svelte::processes_here`]). Any other `processor` gets
+    /// all of that, once per text. If the component isn't read here the way Svelte reads it, ESLint lints it with all
+    /// its rules, through the configured processor. For `again`, see [`LintOptions::again`]. If a hosted rule [needs
+    /// services](crate::svelte::NeedsServices) on the linted text, ESLint lints it again with all of them.
     ///
     /// [`LintOptions::again`]: bun_lint::linter::LintOptions::again
     pub(crate) fn verify_component_with(
@@ -290,7 +290,7 @@ impl Context<'_, '_> {
         residual: Option<&Residual>,
         again: Option<Again<'_>>,
     ) -> LintResult {
-        // `only`: the rules that run. `None`: all.
+        // `only` holds the rules that run. `None` means all of them.
         let lint_with = |fixes: Fixes, only: Option<&Residual>, text: &[u8]| {
             let it = Text {
                 path,
@@ -313,8 +313,8 @@ impl Context<'_, '_> {
         };
         let hand_off =
             (loaded.for_eslint.as_ref()).map(|_| &hand_off as &dyn Fn(&[u8]) -> LintResult);
-        // Lints `text`, the component or what the processor finds of it. A rule in the host that needs services asks before
-        // ESLint has run anything on `text`, which is then linted again, with all of them in ESLint.
+        // Lints `text`, the component or a block the processor finds in it. A hosted rule that needs services asks
+        // before ESLint has run anything on `text`, which is then linted again, with all of them in ESLint.
         let verify = |fixes: Fixes, text: &[u8], hand_off: Option<&dyn Fn(&[u8]) -> LintResult>| {
             let with = |residual: Option<&Residual>| {
                 let lint = |text: &[u8]| lint_with(fixes, residual, text);
@@ -323,18 +323,19 @@ impl Context<'_, '_> {
             };
             with(residual).unwrap_or_else(|NeedsServices| {
                 let residual = Residual::with_hosted(residual, config);
-                // Beside a residual no rule runs in the host, so none asks for services there.
+                // With a residual no rule runs in the host, so none asks for services there.
                 with(Some(&residual)).unwrap_or_default()
             })
         };
         let other = processor.filter(|_| !processes_here);
         let mut result = match other {
-            // A fix can make of it a component that is not read here as there: ESLint lints that, as it lints the file.
+            // A fix can turn it into a component that isn't read the same way here, which ESLint then lints, like it
+            // lints the file.
             _ if !crate::svelte::is_reproduced(text) => match hand_off {
                 Some(hand_off) => hand_off(text),
                 None => needs_eslint(),
             },
-            // When it is linted again for the rules about modules, what the processor made of it the first time is taken over.
+            // When it's linted again for the module rules, the processor's output from the first time is reused.
             Some(processor) if again.is_none() => {
                 self.verify_in_processor(processor, path, text, config, &|fixes, text| {
                     let all = |text: &[u8]| lint_with(fixes, None, text);
@@ -345,7 +346,7 @@ impl Context<'_, '_> {
             }
             _ => verify(Fixes::IfRead, text, hand_off),
         };
-        // ESLint and a processor have them whoever reads them.
+        // ESLint and a processor produce fixes even if nothing reads them, so they're dropped here when unwanted.
         if !self.lint_options().wants_fixes {
             for message in result.messages.iter_mut().chain(&mut result.suppressed) {
                 message.fix = None;
@@ -355,8 +356,8 @@ impl Context<'_, '_> {
         result
     }
 
-    /// Hands the component `text` at `path` to `processor` in JavaScript, and lints what it finds with `verify`, which is told
-    /// whether fixes are made.
+    /// Passes the component `text` at `path` to `processor` in JavaScript, and lints the blocks it finds with `verify`,
+    /// which is told whether fixes are applied.
     fn verify_in_processor(
         &self,
         processor: &Processor,
@@ -376,7 +377,7 @@ impl Context<'_, '_> {
                 if i > 0 {
                     lists.push(b',');
                 }
-                // The processor finds the component itself.
+                // The processor returns the component itself.
                 let (Block::Unnamed(text) | Block::Named { text, .. }) = block;
                 let result = verify(fixes, text);
                 if let Some(thrown) = result.thrown {
@@ -429,8 +430,8 @@ impl Context<'_, '_> {
         }
     }
 
-    /// `text` of the `.svelte.js` or `.svelte.ts` file at `path`: see [`Context::lint_script`]. ESLint has all of it where the
-    /// program here may be misread.
+    /// `text` of the `.svelte.js` or `.svelte.ts` file at `path`: see [`Context::lint_script`]. ESLint lints all of it
+    /// if the native program may be misread.
     pub(crate) fn verify_script_with(
         &self,
         loaded: &Loaded,
@@ -447,11 +448,11 @@ impl Context<'_, '_> {
             only: Some(residual),
         };
         let linted = self.verify_with_eslint(loaded, it, config).0;
-        // ESLint says nothing else about a file that its parser refuses.
+        // ESLint reports nothing else for a file its parser rejects.
         if linted.thrown.is_some() || linted.messages.iter().any(|it| it.is_fatal) {
             return linted;
         }
-        // What comments say about the rules that only ESLint runs is said by the rules here.
+        // Comments about the rules that only ESLint runs are applied by the native rules.
         let reported: Vec<LintMessage> = (linted.messages.iter().chain(&linted.suppressed))
             .filter(|it| it.rule_id.is_some())
             .cloned()

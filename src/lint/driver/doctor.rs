@@ -229,8 +229,8 @@ struct Rules {
 }
 
 impl Rules {
-    /// `wants_types` says whether rules that need types run under `config`. `is_component`: the files are components of Svelte
-    /// that are linted here, where the rules here run in the place of those of eslint-plugin-svelte.
+    /// `wants_types` says whether rules that need types run under `config`. `is_component` is true if the files are
+    /// natively linted Svelte components, where native rules replace eslint-plugin-svelte's.
     #[optimize(size)]
     fn add(&mut self, config: &ResolvedConfig, wants_types: bool, is_component: bool) {
         for rule in config
@@ -363,14 +363,14 @@ pub(crate) fn lint(
     let (mut by_eslint, mut not_linted) = (Kinds::default(), Kinds::default());
     let mut all_loaded: Vec<&Arc<Loaded>> = vec![&own];
     let mut seen = FxHashSet::default();
-    // Some files are skipped only because the `eslint` package isn't installed. Components are linted only where it is.
+    // Some files are skipped only because the `eslint` package isn't installed. Components are only linted where it is.
     let (mut lacks_eslint, mut has_components) = (false, false);
     for target in &targets {
         let Status::Matched(config) = &target.status else {
             continue;
         };
         let route = target.route();
-        // As where it is linted: ESLint lints a component whose blocks are not read here as there.
+        // Same as when linting: ESLint lints a component whose blocks aren't read the same way here.
         let is_component = crate::svelte::is_native(&target.path, config)
             && crate::fs::read(&target.path)
                 .map_or(true, |text| crate::svelte::is_reproduced(&text));
@@ -388,7 +388,7 @@ pub(crate) fn lint(
                 files += 1;
                 has_components |= is_component;
                 if seen.insert((Arc::as_ptr(config), is_component)) {
-                    // ESLint says itself what is wrong with a configuration for what it lints.
+                    // ESLint reports config errors itself for the files it lints.
                     if let Some(error) = config.error.as_ref().filter(|_| route != Route::Eslint) {
                         return Err(Fatal(error.clone()));
                     }

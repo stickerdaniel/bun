@@ -259,18 +259,18 @@ fn resolve_project_list(options: &Json, cwd: &[u8]) -> Vec<Vec<u8>> {
     list.into_iter().map(to_checker_format).collect()
 }
 
-/// Where typescript-estree looks for the program of a component.
+/// Where typescript-estree looks for a component's program.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ProjectsOf {
-    /// `projectService`: the project that the project service opens the file in, of a configuration file that includes it.
+    /// `projectService`: the project the project service opens the file in, from a config file that includes it.
     Service,
-    /// `parserOptions.project`: the first of these configuration files, in the checker's format, that has the file among its
+    /// `parserOptions.project`: the first of these config files, in the checker's format, that has the file among its
     /// root files (`getWatchProgramsForProjects`).
     Listed(Vec<Vec<u8>>),
 }
 
-/// Where typescript-estree looks for the program of the file at `path` with `options`. `None` where it throws before: a
-/// configuration file that `project` names is not there, `true` finds none in the directory of the file or above, up to
+/// Where typescript-estree looks for the program of the file at `path` with `options`. `None` if it throws before that:
+/// a config file that `project` names doesn't exist, `true` finds none in the file's directory or its parents up to
 /// `tsconfigRootDir` (`getProjectConfigFiles`), or both `project` and `projectService` are on.
 pub(crate) fn projects_of(options: &Json, path: &[u8], cwd: &[u8]) -> Option<ProjectsOf> {
     let is_on = |name: &[u8]| options.get(name).is_some_and(Json::is_truthy);
@@ -291,7 +291,7 @@ pub(crate) fn projects_of(options: &Json, path: &[u8], cwd: &[u8]) -> Option<Pro
                 return Some(ProjectsOf::Listed(vec![from_native(&native)]));
             }
             let parent = crate::paths::dirname(&directory).to_vec();
-            // A root of Windows, such as `C:/`, is longer than one byte and its own parent.
+            // A Windows root, such as `C:/`, is longer than one byte and is its own parent.
             if parent == directory || parent.len() <= 1 || parent.len() < root.len() {
                 return None;
             }
@@ -303,9 +303,9 @@ pub(crate) fn projects_of(options: &Json, path: &[u8], cwd: &[u8]) -> Option<Pro
     (are_there && !listed.is_empty()).then_some(ProjectsOf::Listed(listed))
 }
 
-/// Whether `projectService.allowDefaultProject` of `options` may name the file at `path` (minimatch with `dot`, on the path from
-/// `tsconfigRootDir`): typescript-estree then throws or uses the default project. Yes too without a root, for a pattern that is
-/// no string, and for a path outside the root.
+/// True if `options`' `projectService.allowDefaultProject` may match the file at `path` (minimatch with `dot`, on the
+/// path relative to `tsconfigRootDir`), in which case typescript-estree throws or uses the default project. Also true
+/// without a root, for a pattern that isn't a string, and for a path outside the root.
 pub(crate) fn may_be_default_project(options: &Json, path: &[u8], cwd: &[u8]) -> bool {
     let allowed = options
         .get(b"projectService")
@@ -705,28 +705,29 @@ pub(crate) fn is_out_of_proportion(program: &WithoutInclude) -> bool {
 /// Reports from a component's typed rules, or the error that ends the lint run.
 pub(crate) type ComponentResult = Result<Vec<LintMessage>, Vec<u8>>;
 
-/// A component of Svelte whose program of types is checked ([`crate::svelte`]): it is a file of its project by its path, with
-/// the program that svelte-eslint-parser makes of it for typescript-eslint in its place, in the language that its `lang`
-/// says. The other files of the extensions of `extraFileExtensions` that the project includes are its root files as they are
-/// on the disk, as TypeScript, and no import finds one of them.
+/// A Svelte component whose typed program is checked ([`crate::svelte`]). By its path it's a file in its project, with
+/// the program that svelte-eslint-parser builds from it for typescript-eslint in its place, in the language its `lang`
+/// names. The project's other files with `extraFileExtensions` extensions are root files as they are on disk, parsed as
+/// TypeScript, and no import resolves to them.
 pub(crate) struct Component<'c> {
     pub(crate) path: &'c [u8],
-    /// The configuration of the component, whose `parserOptions` name the projects.
+    /// The component's config, whose `parserOptions` name the projects.
     pub(crate) config: &'c Arc<ResolvedConfig>,
-    /// How its program is read.
+    /// How its program is parsed.
     pub(crate) language: &'c bun_lint::language::LanguageOptions,
     /// Its program.
     pub(crate) program: &'c [u8],
-    /// The program is JavaScript (`getJavaScriptParserOptions`): it is checked in a program of its project with `allowJs`.
+    /// True if the program is JavaScript (`getJavaScriptParserOptions`). It's checked in a program of its project with
+    /// `allowJs`.
     pub(crate) is_javascript: bool,
     pub(crate) projects: &'c ProjectsOf,
-    /// What the file of the program is besides.
+    /// Extra information about the program's file.
     pub(crate) of_component: bun_lint::types::OfComponent<'c>,
     /// Lints the file of the program, once the checker has it, preserving reports and failures.
     pub(crate) lint: &'c (dyn for<'f> Fn(&'f File<'f>) -> ComponentResult + Sync),
 }
 
-/// The configuration files of `parserOptions.project` of each component.
+/// Each component's `parserOptions.project` config files.
 struct ProjectsOfComponents<'t> {
     by_path: &'t ByPath,
     components: &'t [&'t Component<'t>],
@@ -745,16 +746,16 @@ impl bun_sema_driver::ListedProjects for ProjectsOfComponents<'_> {
     }
 }
 
-/// Checks the programs of `components`, each in the project where typescript-estree finds it ([`ProjectsOf`]), and lints each
-/// with what it says. `None` for one that is in no program that is checked: a project that does not include it, or a
-/// configuration file of TypeScript that the checker refuses. typescript-eslint throws for those.
+/// Checks the programs of `components`, each in the project where typescript-estree finds it ([`ProjectsOf`]), and
+/// lints each one with the checker's results. `None` for one that's in no checked program: a project that doesn't
+/// include it, or a TypeScript config file that the checker rejects. typescript-eslint throws for those.
 pub(crate) fn check_components(
     context: &Context,
     environment: &Environment,
     components: &[Component],
 ) -> Vec<Option<ComponentResult>> {
     let mut results: Vec<Option<ComponentResult>> = components.iter().map(|_| None).collect();
-    // Each way to find the project, and each language, is a request of its own.
+    // Each way of finding the project, and each language, gets a separate request.
     let mut groups: Vec<(bool, bool, Vec<usize>)> = Vec::new();
     for (at, component) in components.iter().enumerate() {
         let is_service = *component.projects == ProjectsOf::Service;
@@ -775,8 +776,8 @@ pub(crate) fn check_components(
     results
 }
 
-/// [`check_components`] of those that one request checks: whether the project service finds their projects, and whether
-/// their programs are JavaScript.
+/// [`check_components`] for the components that one request checks: whether the project service finds their projects,
+/// and whether their programs are JavaScript.
 fn check_components_in(
     context: &Context,
     environment: &Environment,
@@ -843,7 +844,7 @@ fn check_components_in(
     };
     let script_kinds: Vec<(Vec<u8>, ScriptKind)> =
         paths.iter().map(|it| (it.clone(), language)).collect();
-    // The files of `extraFileExtensions` are TypeScript to typescript-estree (`ScriptKind.Deferred`).
+    // typescript-estree treats files with `extraFileExtensions` extensions as TypeScript (`ScriptKind.Deferred`).
     let mut extensions: Vec<(Vec<u8>, ScriptKind)> = Vec::new();
     for component in components {
         let options = &component.config.language.parser_options;
@@ -879,8 +880,8 @@ fn check_components_in(
             skips_file_diagnostics: true,
             memory: environment.memory,
             shares_every_file: true,
-            // typescript-eslint throws where TypeScript cannot read the configuration of `project`. The project service
-            // opens the file all the same.
+            // typescript-eslint throws if TypeScript can't read `project`'s config. The project service opens the file
+            // anyway.
             rejects_broken_configurations: match is_service {
                 true => Rejects::Nothing,
                 false => Rejects::Unparsed,

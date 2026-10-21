@@ -1,7 +1,7 @@
-//! What the rules of `svelte/*` run under, as eslint-plugin-svelte finds it for a component (`getSvelteContext` in
-//! `utils/svelte-context.ts`): the major versions of Svelte and of SvelteKit and what the file is to SvelteKit. And the Svelte
-//! configuration that svelte-eslint-parser reads: `parserOptions.svelteConfig`, or else what it can tell without running it
-//! of the `svelte.config.js` closest above the file (`svelte-config/parser.ts`).
+//! The context `svelte/*` rules run under, as eslint-plugin-svelte finds it for a component (`getSvelteContext` in
+//! `utils/svelte-context.ts`): the Svelte and SvelteKit major versions and what the file is to SvelteKit. Also the
+//! Svelte config that svelte-eslint-parser reads: `parserOptions.svelteConfig`, or else what it can tell, without
+//! running it, from the nearest `svelte.config.js` above the file (`svelte-config/parser.ts`).
 //!
 //! Ports parts of eslint-plugin-svelte, Copyright (c) 2021 Yosuke Ota, under the MIT License: see LICENSE.md.
 
@@ -16,38 +16,38 @@ use bun_lint::semantic::Declaration;
 use bun_threading::Guarded;
 use std::sync::Arc;
 
-/// What has been found for the components of a run, by the paths that it was found from.
+/// What's been found for a run's components, keyed by the paths it was found from.
 #[derive(Default)]
 pub(crate) struct Contexts {
-    /// The major version of the Svelte that the module of eslint-plugin-svelte at a path imports, and the version of its package.
+    /// The major version of the Svelte that the eslint-plugin-svelte module at a path imports, and its package version.
     svelte_versions: Guarded<StringHashMap<SvelteVersion>>,
-    /// What a directory finds above it.
+    /// What a directory finds in its ancestors.
     directories: Guarded<StringHashMap<Arc<Above>>>,
-    /// `package.json` by its directory, where it is an object.
+    /// Each directory's `package.json`, if it's an object.
     package_jsons: Guarded<StringHashMap<Option<Arc<Json>>>>,
-    /// What svelte-eslint-parser reads of the `svelte.config.js` closest above a directory, by the directory.
+    /// What svelte-eslint-parser reads from the nearest `svelte.config.js` above a directory, keyed by the directory.
     svelte_configs: Guarded<StringHashMap<SvelteConfig>>,
 }
 
-/// What svelte-eslint-parser reads of a Svelte configuration, or the fatal message for the component where it cannot parse it,
-/// which it does before it parses the component.
+/// What svelte-eslint-parser reads from a Svelte config, or the component's fatal message if it can't parse the config,
+/// which it does before parsing the component.
 pub(crate) type SvelteConfig = Result<Arc<Json>, Box<LintMessage>>;
 
 /// [`SvelteContext::svelte_version`] and [`SvelteContext::compiler_version`].
 type SvelteVersion = (Option<Box<str>>, Option<Box<str>>);
 
-/// What a directory finds above it, itself first.
+/// What a directory finds in its ancestors, itself first.
 struct Above {
     /// `getSvelteKitVersion`
     kit_version: Option<Box<str>>,
-    /// `getProjectRootDir`: the directory of the closest `package.json`.
+    /// `getProjectRootDir`: the directory of the nearest `package.json`.
     project_root: Option<Box<[u8]>>,
 }
 
 impl Contexts {
-    /// The Svelte configuration of the component at `path`: `parserOptions.svelteConfig` if it is one, or else that of the
-    /// closest `svelte.config.js` above the file, or above `cwd` where there is no such file (`resolveSvelteConfigFromOption`).
-    /// `Json::Null` for none.
+    /// The Svelte config of the component at `path`: `parserOptions.svelteConfig` if it's set, or else the nearest
+    /// `svelte.config.js` above the file, or above `cwd` if there's no such file (`resolveSvelteConfigFromOption`).
+    /// `Json::Null` if there's none.
     pub(crate) fn svelte_config(
         &self,
         path: &[u8],
@@ -69,7 +69,7 @@ impl Contexts {
             return found.clone();
         }
         let mut directory = start.clone();
-        // The root itself is not looked in.
+        // The root itself isn't searched.
         let config = loop {
             let parent = paths::dirname(&directory).to_vec();
             if parent == directory {
@@ -79,7 +79,7 @@ impl Contexts {
             if fs::is_file(&candidate) {
                 match fs::read(&candidate) {
                     Ok(text) => break parse_svelte_config(&text),
-                    // Not kept: the next component may read it.
+                    // Not cached, because the next component may be able to read it.
                     Err(error) => return Err(Box::new(unreadable(&candidate, &error))),
                 }
             }
@@ -90,8 +90,8 @@ impl Contexts {
         config
     }
 
-    /// The context of the component at `path`, which `config` lints with `svelte_config`, from [`Contexts::svelte_config`].
-    /// `runes`: what the options, the configuration or `<svelte:options>` say.
+    /// The context of the component at `path`, which `config` lints with `svelte_config` from
+    /// [`Contexts::svelte_config`]. `runes` is the runes mode set by the options, the config or `<svelte:options>`.
     pub(crate) fn context_of(
         &self,
         path: &[u8],
@@ -114,8 +114,8 @@ impl Contexts {
         }
     }
 
-    /// Whether `getSvelteKitContext` throws for the component at `path`: in a project of SvelteKit whose routes are something
-    /// else than a string, `routes?.replace` is no function.
+    /// True if `getSvelteKitContext` throws for the component at `path`: in a SvelteKit project whose routes aren't a
+    /// string, `routes?.replace` isn't a function.
     pub(crate) fn has_kit_routes_error(
         &self,
         path: &[u8],
@@ -129,9 +129,9 @@ impl Contexts {
             && routes.is_some_and(|it| it.as_str().is_none())
     }
 
-    /// `getSvelteVersion`: of the `svelte` that the module of eslint-plugin-svelte finds, or where the configuration has no such
-    /// module, that the file finds. Svelte 5 where there is none: eslint-plugin-svelte does not load without it, and the parser
-    /// here is that of 5. And the version of the package.
+    /// `getSvelteVersion`: the version of the `svelte` that the eslint-plugin-svelte module resolves, or the one the
+    /// file resolves if the config has no such module. Svelte 5 if there's none, because eslint-plugin-svelte doesn't
+    /// load without it, and the native parser is Svelte 5's. Also returns the package version.
     fn svelte_version(&self, config: &ResolvedConfig, path: &[u8]) -> SvelteVersion {
         let plugin = (config.js_plugins.iter())
             .filter_map(|it| it.module.as_deref())
@@ -154,7 +154,7 @@ impl Contexts {
         version
     }
 
-    /// `getNodeModule`: the directory of the package `name` in the `node_modules` closest to `directory`.
+    /// `getNodeModule`: the directory of the package `name` in the `node_modules` nearest to `directory`.
     fn node_module(&self, directory: &[u8], name: &[u8]) -> Option<Vec<u8>> {
         let mut at = directory.to_vec();
         loop {
@@ -170,7 +170,7 @@ impl Contexts {
         }
     }
 
-    /// The `package.json` in `directory`, if it is an object.
+    /// The `package.json` in `directory`, if it's an object.
     fn package_json(&self, directory: &[u8]) -> Option<Arc<Json>> {
         if let Some(found) = self.package_jsons.lock().get(directory) {
             return found.clone();
@@ -209,8 +209,8 @@ impl Contexts {
         above
     }
 
-    /// `getSvelteKitVersion`: of the `@sveltejs/kit` closest to `directory`, or else of the first `package.json` above it that
-    /// names it as a dependency. 2 below the `package.json` of eslint-plugin-svelte itself.
+    /// `getSvelteKitVersion`: the version of the `@sveltejs/kit` nearest to `directory`, or else from the first
+    /// `package.json` above it that lists it as a dependency. 2 below eslint-plugin-svelte's own `package.json`.
     fn kit_version(
         &self,
         directory: &[u8],
@@ -239,7 +239,7 @@ fn version_of(package_json: &Json) -> Option<Vec<u8>> {
     Some(package_json.get(b"version")?.as_str()?.to_vec())
 }
 
-/// `extractMajorVersion` without prereleases: the digits before the first `.`, after a `^` or a `~`.
+/// `extractMajorVersion` without prereleases: the digits before the first `.`, after a `^` or `~`.
 fn major(version: &[u8]) -> Option<&[u8]> {
     let version = version
         .strip_prefix(b"^")
@@ -269,7 +269,7 @@ fn kit_major(version: &[u8]) -> Option<Box<str>> {
     Some(std::str::from_utf8(major(version)?).ok()?.into())
 }
 
-/// `kit.files.routes` of `settings.svelte`, else of the Svelte configuration, where it is not `null` or `undefined`.
+/// `kit.files.routes` from `settings.svelte`, or else from the Svelte config, unless it's `null` or `undefined`.
 fn routes<'j>(config: &'j ResolvedConfig, svelte_config: &'j Json) -> Option<&'j Json> {
     fn routes_of(json: &Json) -> Option<&Json> {
         let routes = json.get(b"kit")?.get(b"files")?.get(b"routes")?;
@@ -279,8 +279,8 @@ fn routes<'j>(config: &'j ResolvedConfig, svelte_config: &'j Json) -> Option<&'j
     settings.or_else(|| routes_of(svelte_config))
 }
 
-/// `getSvelteKitFileTypeFromFilePath` of the file at `path`, if it is in the routes of the project at `project_root`: those
-/// of `settings.svelte.kit.files.routes`, else those of the Svelte configuration, else `src/routes`.
+/// `getSvelteKitFileTypeFromFilePath` for the file at `path`, if it's in the routes of the project at `project_root`:
+/// `settings.svelte.kit.files.routes`, or else the Svelte config's routes, or else `src/routes`.
 fn kit_file_type(
     path: &[u8],
     config: &ResolvedConfig,
@@ -304,8 +304,8 @@ fn kit_file_type(
     }
 }
 
-/// What `readFileSync` throws where svelte-eslint-parser cannot read the configuration at `path`: the fatal message of the
-/// component, which ESLint gives no place.
+/// What `readFileSync` throws when svelte-eslint-parser can't read the config at `path`: the component's fatal message,
+/// which ESLint reports without a position.
 fn unreadable(path: &[u8], error: &bun_sys::Error) -> LintMessage {
     let (code, label) = error
         .uv_code_label()
@@ -328,9 +328,9 @@ fn unreadable(path: &[u8], error: &bun_sys::Error) -> LintMessage {
     }
 }
 
-/// `parseConfig`: what svelte-eslint-parser tells of a `svelte.config.js` without running it. The object that it exports by
-/// default, where it is one, gives `compilerOptions.runes` and `kit.files` where those are known. What espree throws where it
-/// cannot parse the file is the fatal message of the component, with the place in the configuration.
+/// `parseConfig`: what svelte-eslint-parser can tell about a `svelte.config.js` without running it. The default export,
+/// if it's an object, provides `compilerOptions.runes` and `kit.files` where those are known. If espree can't parse the
+/// file, its error becomes the component's fatal message, with the position in the config.
 fn parse_svelte_config(text: &[u8]) -> Result<Json, Box<LintMessage>> {
     let mut config = Ok(Json::Object(Vec::new()));
     crate::fmt::parse_as_linted(
@@ -375,8 +375,8 @@ fn of_program<'a>(file: &'a File<'a>) -> Json {
     Json::Object(out)
 }
 
-/// What `svelte-config/parser.ts` makes of an expression: a value that it knows, or an object literal, whose properties it
-/// looks at one by one.
+/// How `svelte-config/parser.ts` evaluates an expression: a known value, or an object literal whose properties it
+/// inspects one by one.
 #[derive(Copy, Clone)]
 enum Value<'a> {
     Undefined,
@@ -389,18 +389,18 @@ enum Literal {
     Null,
     Bool(bool),
     Number(f64),
-    /// A string: its value is the text of the [`Value::Literal`].
+    /// A string. Its value is the text of the [`Value::Literal`].
     String,
-    /// A `BigInt`, which is falsy where it is `0n`: whether it is not.
+    /// A `BigInt`, which is falsy if it's `0n`. True if it isn't.
     BigInt(bool),
     /// A regular expression.
     Other,
 }
 
-/// Deeper than this, a chain of constants is taken for a cycle.
+/// A chain of constants deeper than this is treated as a cycle.
 const MOST: u32 = 64;
 
-/// `parseExpression`: a literal, an object literal, or an identifier of a constant whose value is one.
+/// `parseExpression`: a literal, an object literal, or the identifier of a constant whose value is one.
 fn evaluate(e: Expr<'_>, depth: u32) -> Option<Value<'_>> {
     if depth > MOST {
         return None;
@@ -442,7 +442,7 @@ fn evaluate(e: Expr<'_>, depth: u32) -> Option<Value<'_>> {
     }
 }
 
-/// Whether the `BigInt` literal `text` is `0n`, in any base.
+/// True if the `BigInt` literal `text` is `0n`, in any base.
 fn is_zero(text: &[u8]) -> bool {
     let digits = text.strip_suffix(b"n").unwrap_or(text);
     let is_prefixed = digits.get(..2).is_some_and(|prefix| {
@@ -457,8 +457,9 @@ fn is_zero(text: &[u8]) -> bool {
     digits.iter().all(|it| matches!(it, b'0' | b'_'))
 }
 
-/// `getIdentifierDefinitions`, of a variable that is declared by a `const` with an initializer: the pattern that is its name.
-/// Of a name with more than one declaration, the first declares a constant that is another name, whose declarations count.
+/// `getIdentifierDefinitions` for a variable declared by a `const` with an initializer: the pattern that names it. For
+/// a name with more than one declaration, the first one declares a constant that's another name, whose declarations
+/// count.
 fn definition<'a>(
     symbol: bun_lint::semantic::Symbol<'a>,
     depth: u32,
@@ -482,7 +483,7 @@ fn definition<'a>(
     definition(init.symbol()?, depth + 1)
 }
 
-/// The declarator whose pattern has `pat` in it.
+/// The declarator whose pattern contains `pat`.
 fn declarator_of(pat: bun_lint::ast::Pat<'_>) -> Option<bun_lint::ast::VarDecl<'_>> {
     let mut at = pat.parent();
     loop {
@@ -494,16 +495,17 @@ fn declarator_of(pat: bun_lint::ast::Pat<'_>) -> Option<bun_lint::ast::VarDecl<'
     }
 }
 
-/// What `parsePatternAssign` steps through from what a declarator is given to the name that it declares.
+/// A step `parsePatternAssign` takes from a declarator's initializer to the name it declares.
 enum Step<'a> {
-    /// The property of that name: of an object pattern, or the index of an array pattern.
+    /// The property with that name: an object pattern's key, or an array pattern's index.
     Member(Vec<u8>),
-    /// The default, where the value is `undefined`.
+    /// The default, used if the value is `undefined`.
     Default(Expr<'a>),
 }
 
-/// `parsePatternAssign`: the steps from `root`, the pattern of a declarator, to `target` in it. Of an object pattern it looks
-/// at the first property that has a name it can tell, and of an array pattern at the first element, whatever `target` is in.
+/// `parsePatternAssign`: the steps from `root`, a declarator's pattern, to `target` inside it. In an object pattern it
+/// looks at the first property whose name it can tell, and in an array pattern at the first element, regardless of
+/// which one contains `target`.
 fn path_in<'a>(
     target: bun_lint::ast::Pat<'a>,
     root: bun_lint::ast::Pat<'a>,
@@ -535,7 +537,7 @@ fn path_in<'a>(
     Some(steps)
 }
 
-/// The name of a property of an object pattern as `parsePatternAssign` takes it: of a name or of a literal, not empty.
+/// The name of an object pattern property as `parsePatternAssign` reads it: from a name or a literal, and not empty.
 fn pattern_key(prop: bun_lint::ast::PatProp<'_>) -> Option<Vec<u8>> {
     let name = match prop.key()?.kind() {
         KeyKind::Ident(name)
@@ -548,8 +550,8 @@ fn pattern_key(prop: bun_lint::ast::PatProp<'_>) -> Option<Vec<u8>> {
     (!name.is_empty()).then_some(name)
 }
 
-/// `EvaluatedObject#getProperty`: the value of the last property `key` of `object`, or of what it spreads. `None` where a
-/// property may be it.
+/// `EvaluatedObject#getProperty`: the value of the last property named `key` in `object`, or in what it spreads. `None`
+/// if some property might be it.
 fn property<'a>(object: Expr<'a>, key: &[u8], depth: u32) -> Option<Value<'a>> {
     let props = object.as_object()?;
     let mut is_unknown = false;
@@ -601,7 +603,7 @@ fn key_of(prop: bun_lint::ast::Prop<'_>, depth: u32) -> Option<Vec<u8>> {
     }
 }
 
-/// `getStatic`: the whole value, where all of it is known. `Some(None)` is `undefined`.
+/// `getStatic`: the whole value, if all of it is known. `Some(None)` means `undefined`.
 fn statically(value: Value<'_>, depth: u32) -> Option<Option<Json>> {
     if depth > MOST {
         return None;
@@ -614,9 +616,9 @@ fn statically(value: Value<'_>, depth: u32) -> Option<Option<Json>> {
                 Literal::Bool(it) => Json::Bool(it),
                 Literal::Number(it) => Json::Number(it),
                 Literal::String => Json::String(text.unwrap_or_default().to_vec()),
-                // Falsy or not, and no string.
+                // Falsy or not, and not a string.
                 Literal::BigInt(is_nonzero) => Json::Number(f64::from(u8::from(is_nonzero))),
-                // Truthy, and no string.
+                // Truthy, and not a string.
                 Literal::Other => Json::Array(Vec::new()),
             }));
         }

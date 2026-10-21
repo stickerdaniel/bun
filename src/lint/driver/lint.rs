@@ -91,9 +91,9 @@ pub(crate) struct Context<'c, 'm> {
     /// Holds a file's lists while it's linted. They're freed one by one when the file is done, because a separate heap
     /// per file would start with fresh pages every time.
     pub(crate) memory: &'c Session,
-    /// What the components of Svelte that are linted here share.
+    /// State shared by the natively linted Svelte components.
     pub(crate) svelte: &'c crate::svelte::Shared,
-    /// For the programs of types of components that are made as they are linted.
+    /// For the typed programs of components, which are built as they're linted.
     pub(crate) environment: &'c crate::run::Environment<'c>,
 }
 
@@ -141,27 +141,27 @@ pub(crate) struct How<'h> {
     rules: Which<'h>,
     /// True if the text is the output of a fix pass.
     is_fixed: bool,
-    /// It is the program that a component of Svelte is lowered to.
+    /// Set if it's the program a Svelte component is lowered to.
     component: Option<Component<'h>>,
-    /// See [`LintOptions::residual`], in the places of what is linted.
+    /// See [`LintOptions::residual`], in positions of what's linted.
     residual: Option<&'h [LintMessage]>,
 }
 
-/// The program that a component of Svelte has been lowered to: see [`crate::svelte`]. Only the rules here run on it.
+/// The program a Svelte component has been lowered to: see [`crate::svelte`]. Only native rules run on it.
 #[derive(Copy, Clone)]
 pub(crate) struct Component<'h> {
-    /// What its scripts are written in.
+    /// The language of its scripts.
     pub(crate) kind: ScriptKind,
     /// See [`LintOptions::is_synthetic`].
     pub(crate) is_synthetic: &'h (dyn Fn(Span) -> bool + Sync),
-    /// What rules see of it: [`File::view`].
+    /// The part of it that rules see: [`File::view`].
     pub(crate) view: &'h bun_lint::ast::view::View,
-    /// The component, and what of it the scopes of the program stand for: [`File::svelte`].
+    /// The component, and the component nodes that the program's scopes stand for: [`File::svelte`].
     pub(crate) svelte: (
         &'h bun_lint::ast::svelte::Component,
         &'h bun_lint::ast::svelte::Lowered,
     ),
-    /// [`File::svelte_shared`], where eslint-plugin-svelte's processor is configured. It needs where every message is.
+    /// [`File::svelte_shared`], if eslint-plugin-svelte's processor is configured. It needs every message's position.
     pub(crate) shared: Option<&'h bun_lint::ast::svelte::shared::Shared>,
     /// [`File::svelte_compiler`]
     pub(crate) compiler: Option<&'h bun_lint::svelte_compiler::Compiler<'h>>,
@@ -170,8 +170,8 @@ pub(crate) struct Component<'h> {
 }
 
 impl<'h> How<'h> {
-    /// For the program of a component. `again`: see [`LintOptions::again`]. `residual`: see [`LintOptions::residual`], in the
-    /// places of the program.
+    /// For a component's program. For `again`, see [`LintOptions::again`]. For `residual`, see
+    /// [`LintOptions::residual`], in program positions.
     pub(crate) fn component(
         component: Component<'h>,
         again: Option<Again<'h>>,
@@ -185,7 +185,7 @@ impl<'h> How<'h> {
         }
     }
 
-    /// For a text in the language `kind` that is only parsed.
+    /// For a text in the language `kind` that's only parsed.
     pub(crate) fn parsed_as(kind: ScriptKind) -> How<'h> {
         How {
             script: Some((kind, &no_rule)),
@@ -451,7 +451,7 @@ impl Context<'_, '_> {
     }
 
     /// Like [`Self::verify`], for a block that a processor found in a file. The file's path is the first
-    /// `physical_path_len` bytes of `path`. `residual`: see [`LintOptions::residual`]. `None` if the block [may be
+    /// `physical_path_len` bytes of `path`. For `residual`, see [`LintOptions::residual`]. `None` if the block [may be
     /// misread](may_be_misread), in which case no rule ran.
     pub(crate) fn verify_block_if_read(
         &self,
@@ -573,7 +573,7 @@ impl Context<'_, '_> {
         let framework = Framework::of(&path).filter(|_| config.language.is_oxlint);
         let is_component = crate::svelte::is_native(&path, &config);
         let loaded = result.linted.as_ref().and_then(|it| it.loaded.clone());
-        // Where ESLint lints the component, as the first time, it lints it again.
+        // If ESLint linted the component the first time, it lints it again.
         let mut linted = match framework {
             // Its scripts are linted one by one, so all the rules run again.
             Some(framework) => self.verify_scripts(framework, &path, &text, &config),
@@ -682,8 +682,8 @@ impl Context<'_, '_> {
                     None => file,
                 };
                 file.set_modules(self.modules);
-                // Given the component's file name, the formatter would print one of its scripts as a component, and the
-                // program of a component is not what is written.
+                // Given the component's file name, the formatter would print one of its scripts as a component, and a
+                // component's program isn't the source text.
                 if as_what.script.is_none() && as_what.component.is_none() {
                     file.set_formatter(self.formatter, as_what.physical_path_len);
                 }
@@ -793,8 +793,8 @@ impl Context<'_, '_> {
             wants_positions: options.wants_positions
                 || as_what.physical_path_len.is_some()
                 || as_what.component.is_some_and(|it| it.shared.is_some()),
-            // JavaScript rules have no help, so there's no reason to run them again. Nor do they run on the program of a
-            // component, which is not what they would be given.
+            // JavaScript rules have no help, so there's no reason to run them again. They also don't run on a
+            // component's program, which isn't the input they expect.
             js_plugins: (options.js_plugins).filter(|_| {
                 !is_for_help && as_what.component.is_none() && as_what.residual.is_none()
             }),
@@ -1002,7 +1002,7 @@ impl Context<'_, '_> {
                 &mut |text, _| self.verify_scripts(framework, &target.path, text, config),
             )));
         }
-        // ESLint lints a component whose blocks are not read here as there.
+        // ESLint lints a component whose blocks aren't read the same way here.
         if crate::svelte::route(&target.path, config) == Some(true)
             && crate::svelte::is_reproduced(&text)
         {

@@ -151,7 +151,7 @@ pub(crate) fn write_rules_as_json(out: &mut Vec<u8>, registry: &Registry) {
             ),
             (b"docs_url", text(&meta.docs_url())),
             (b"id", text(&names.id)),
-            // oxlint's `type_aware` is also true for a rule that uses types where the configuration has them.
+            // oxlint's `type_aware` is also true for a rule that uses types when the config provides them.
             (b"requires_types", Json::Bool(meta.requires_types)),
             (
                 b"aliases",
