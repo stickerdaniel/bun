@@ -612,20 +612,12 @@ function missingStyleService(service) {
   );
 }
 
-// `{ value, service }`: what the module threw during the last call of a style service, since the rule's current `create` or
-// listener began, or `null`. The rule sees the value itself.
-let thrownByStyleService = null;
-
-// What a rule threw, as the error of a missing service if it is what a style service's module threw, which has ESLint run the
-// rule there.
-function thrownByRule(error) {
-  const thrown = thrownByStyleService;
-  return thrown !== null && thrown.value === error ? missingStyleService(thrown.service) : error;
-}
+// What the services call of the style context module.
+const styleHelpers = ["parseStyleContext", "parseSelector", "styleNodeLoc", "styleNodeRange", "styleSelectorNodeLoc"];
 
 // The style services of the component that is being linted, as `parseAsSvelte` makes them, or `null`. The module is loaded when a
-// service is first called. If it can't be, the service throws as one that the component does not have here. If what the service
-// calls of it throws, the rule gets that, and ESLint runs the rule if it throws it on.
+// service is first called. If it can't be, or it lacks a helper, the service throws as one that the component does not have here.
+// What a helper throws, the rule gets: it has the same inputs as in ESLint.
 function styleServicesForSvelte() {
   const path = styleContextPath(fileSettings.parser);
   if (path === null) return null;
@@ -635,6 +627,7 @@ function styleServicesForSvelte() {
       const started = performance.now();
       try {
         module = require(path);
+        if (!styleHelpers.every(name => typeof module?.[name] === "function")) module = null;
       } catch {
         module = null;
       }
@@ -642,12 +635,7 @@ function styleServicesForSvelte() {
       styleContextModules.set(path, module);
     }
     if (module === null) throw missingStyleService(service);
-    try {
-      return call(module);
-    } catch (error) {
-      thrownByStyleService = { value: error, service };
-      throw error;
-    }
+    return call(module);
   };
   const styleElement = styleElementForSvelte();
   // ESLint's `filePath` among the parser options is the file name that rules see.
