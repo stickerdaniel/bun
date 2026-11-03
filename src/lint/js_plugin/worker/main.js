@@ -781,8 +781,10 @@ function traverse() {
     for (let i = 0; i < group.length; i++) {
       const { entry, listener, key } = group[i];
       currentRule = entry;
-      if (fileIsSvelte)
+      if (fileIsSvelte) {
         currentListening = { node, when: key.endsWith(":exit") ? LEAVING : ENTERING, selector: key, ofCodePath: false };
+        thrownByStyleService = null;
+      }
       listener(node);
       currentListening = null;
     }
@@ -942,7 +944,10 @@ function openCodePaths() {
     const node = nodes[events[at + 1] >>> 3];
     for (const { entry, listener, key } of calls) {
       currentRule = entry;
-      if (fileIsSvelte) currentListening = { node, when: CODE_PATH_EVENTS.get(key), selector: null, ofCodePath: true };
+      if (fileIsSvelte) {
+        currentListening = { node, when: CODE_PATH_EVENTS.get(key), selector: null, ofCodePath: true };
+        thrownByStyleService = null;
+      }
       if (kind === 6) listener(first, segments[events[at + 3]], node);
       else listener(first, node);
       currentListening = null;
@@ -969,6 +974,7 @@ function reset() {
   groups = [];
   currentRule = currentNode = currentListening = null;
   fileIsSvelte = false;
+  thrownByStyleService = null;
   isCreating = isReadingListeners = false;
   // Some are left if another rule's `create` or `before` threw. They aren't for the next file.
   afterHooks = [];
@@ -1024,6 +1030,7 @@ function lint() {
     // ESLint only knows `create`. A rule without it, which ESLint refuses, runs as in oxlint.
     const { create, createOnce } = entry.rule;
     isCreating = true;
+    thrownByStyleService = null;
     const listeners =
       typeof createOnce === "function" && (fileSettings.freezes || typeof create !== "function")
         ? listenersOfOnce(entry)
@@ -1188,7 +1195,8 @@ function respond(kind) {
     const used = usedVariables();
     native.sendReports();
     return used.length === 0 ? DONE : DONE + JSON.stringify(used);
-  } catch (error) {
+  } catch (thrown) {
+    const error = thrownByRule(thrown);
     // The node is the plugin's to change.
     let line = null;
     try {

@@ -581,14 +581,16 @@ function styleContextPath(parser) {
 }
 
 // What `parseStyleContext` reads of the component's `SvelteStyleElement`, as plain values: a host node reads the lines of the file
-// that is being linted, and a rule can keep a service and call it during a later file.
+// that is being linted, and a rule can keep a service and call it during a later file. A literal's value is its text as written,
+// as svelte-eslint-parser has it in a start tag of a style sheet: the host's is decoded.
 function styleElementForSvelte() {
   const element = program().body.find(it => it.type === "SvelteStyleElement");
   if (element === undefined) return undefined;
   const { startTag, endTag, loc } = element;
+  const valueOf = it => (it.type === "SvelteLiteral" ? text.slice(it.range[0], it.range[1]) : undefined);
   const attributes = startTag.attributes.map(it =>
     it.type === "SvelteAttribute"
-      ? { type: it.type, key: { name: it.key.name }, value: it.value.map(v => ({ type: v.type, value: v.value })) }
+      ? { type: it.type, key: { name: it.key.name }, value: it.value.map(v => ({ type: v.type, value: valueOf(v) })) }
       : { type: it.type },
   );
   return {
@@ -610,9 +612,20 @@ function missingStyleService(service) {
   );
 }
 
+// `{ value, service }`: what the module threw during the last call of a style service, since the rule's current `create` or
+// listener began, or `null`. The rule sees the value itself.
+let thrownByStyleService = null;
+
+// What a rule threw, as the error of a missing service if it is what a style service's module threw, which has ESLint run the
+// rule there.
+function thrownByRule(error) {
+  const thrown = thrownByStyleService;
+  return thrown !== null && thrown.value === error ? missingStyleService(thrown.service) : error;
+}
+
 // The style services of the component that is being linted, as `parseAsSvelte` makes them, or `null`. The module is loaded when a
-// service is first called. If it can't be, or what the service calls of it throws, the service throws as one that the component
-// does not have here.
+// service is first called. If it can't be, the service throws as one that the component does not have here. If what the service
+// calls of it throws, the rule gets that, and ESLint runs the rule if it throws it on.
 function styleServicesForSvelte() {
   const path = styleContextPath(fileSettings.parser);
   if (path === null) return null;
@@ -631,8 +644,9 @@ function styleServicesForSvelte() {
     if (module === null) throw missingStyleService(service);
     try {
       return call(module);
-    } catch {
-      throw missingStyleService(service);
+    } catch (error) {
+      thrownByStyleService = { value: error, service };
+      throw error;
     }
   };
   const styleElement = styleElementForSvelte();
