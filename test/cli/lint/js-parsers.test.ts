@@ -10357,10 +10357,10 @@ describe.concurrent("component service refusals", () => {
   // that returns what it reads of what it is given and places the style code as upstream's `fixPostCSSNodeLocation`
   // does. It picks the language as upstream does, and its `parseSelector` throws what upstream's does for `a::[x]`. The
   // element fields, the location, the languages and the error are what svelte-eslint-parser 1.10.0 has for the same
-  // components. ESLint runs the rule where the module is missing, its helper throws and the rule doesn't catch that, or
-  // the parser doesn't say that it is the installed version. Each component is a parser of its own, the installed one
-  // (`null`) or one that names a version, which shares the installed package. Heavy files are linted largest first, on
-  // one realm.
+  // components. ESLint runs the rule where the module is missing or lacks a helper, or the parser doesn't say that it is
+  // the installed version. What a helper throws, the rule gets, as it would in ESLint. Each component is a parser of
+  // its own, the installed one (`null`) or one that names a version, which shares the installed package. Heavy files
+  // are linted largest first, on one realm.
   const standIn = `
     let parsed = 0;
     exports.parseStyleContext = (styleElement, ctx) => {
@@ -10383,8 +10383,14 @@ describe.concurrent("component service refusals", () => {
     exports.parseSelector = () => {
       throw new Error("Expected a pseudo-class or pseudo-element.");
     };
-    exports.styleNodeLoc = node => ({ start: { line: node.source.start.line, column: node.source.start.column - 1 } });`;
-  const throwing = `exports.parseStyleContext = () => { throw new Error("service exploded"); };`;
+    exports.styleNodeLoc = node => ({ start: { line: node.source.start.line, column: node.source.start.column - 1 } });
+    exports.styleNodeRange = () => [];
+    exports.styleSelectorNodeLoc = () => ({});`;
+  const withoutHelper = standIn.replace("exports.styleSelectorNodeLoc", "exports.unused");
+  // What the old binary prints when ESLint runs such a rule with svelte-eslint-parser 1.10.0.
+  const selectorError = "Expected a pseudo-class or pseudo-element.";
+  const thrownInCreate = `error: Error while loading rule 'local/styles': ${selectorError}\nOccurred while linting <dir>/a.svelte`;
+  const thrownInListener = `error: ${selectorError}\nOccurred while linting <dir>/a.svelte:1\nRule: "local/styles"`;
   const styleOfA = {
     line: 2,
     column: 19,
@@ -10400,9 +10406,7 @@ describe.concurrent("component service refusals", () => {
   test.each([
     ["installed", standIn, { "a.svelte": null }, {}, { "a.svelte": [styleOfA] }],
     ["missing", undefined, { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
-    ["throwing in create", throwing, { "a.svelte": null }, { inCreate: true }, { "a.svelte": ["eslint"] }],
-    ["throwing in a listener", throwing, { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
-    ["without the helper", "", { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
+    ["without a helper", withoutHelper, { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
     ["installed, other version", standIn, { "a.svelte": "0.0.1" }, {}, { "a.svelte": ["eslint"] }],
     ["installed, no version", standIn, { "a.svelte": undefined }, {}, { "a.svelte": ["eslint"] }],
     [
@@ -10430,8 +10434,22 @@ describe.concurrent("component service refusals", () => {
       "installed, the helper's error caught",
       standIn,
       { "a.svelte": null },
-      { catches: true, text: "<style>a::[x]{color:red}</style>\n" },
-      { "a.svelte": [{ line: 1, column: 1, caught: "Expected a pseudo-class or pseudo-element." }] },
+      { selects: "catch" },
+      { "a.svelte": [{ line: 1, column: 1, caught: selectorError }] },
+    ],
+    [
+      "installed, the helper's error thrown in create",
+      standIn,
+      { "a.svelte": null },
+      { selects: "create" },
+      { thrown: thrownInCreate },
+    ],
+    [
+      "installed, the helper's error thrown in a listener",
+      standIn,
+      { "a.svelte": null },
+      { selects: "Program" },
+      { thrown: thrownInListener },
     ],
     ...[
       ['<style lang="c&#115;s">a{}</style>\n', "c&#115;s"],
@@ -10448,11 +10466,11 @@ describe.concurrent("component service refusals", () => {
     string,
     string | undefined,
     Record<string, string | null | undefined>,
-    { inCreate?: boolean; retains?: boolean; catches?: boolean; text?: string },
-    object,
+    { retains?: boolean; selects?: "catch" | "create" | "Program"; text?: string },
+    Record<string, unknown>,
   ][])(
     "a rule that reads a component's style context runs in the host with svelte-eslint-parser's module (%s)",
-    async (_, module, parsers, { inCreate = false, retains = false, catches = false, text }, expected) => {
+    async (_, module, parsers, { retains = false, selects, text }, expected) => {
       const parserOf = (version: string | null | undefined) =>
         version === null
           ? "parser"
@@ -10465,12 +10483,14 @@ describe.concurrent("component service refusals", () => {
           let kept;
           const styles = { create(context) {
             const services = context.sourceCode.parserServices;
-            if (${inCreate}) services.getStyleContext();
+            const select = () => services.getStyleSelectorAST({ selector: "a::[x]" });
+            if (${JSON.stringify(selects)} === "create") select();
             return {
               Program() {
-                if (${catches}) {
+                if (${JSON.stringify(selects)} === "Program") select();
+                if (${JSON.stringify(selects)} === "catch") {
                   try {
-                    services.getStyleSelectorAST({ selector: "a::[x]" });
+                    select();
                   } catch (error) {
                     context.report({ loc: { line: 1, column: 0 }, message: JSON.stringify({ caught: error.message }) });
                   }
@@ -10509,6 +10529,11 @@ describe.concurrent("component service refusals", () => {
       });
       if (module !== undefined) files["node_modules/svelte-eslint-parser/lib/parser/style-context.js"] = module;
       const result = await lint(files, ["-f", "json", "--timing", "--threads", "1", ...names]);
+      if (typeof expected.thrown === "string") {
+        expect(result.stderr).toBe(expected.thrown);
+        expect(result.exitCode).toBe(2);
+        return;
+      }
       const reports = Object.fromEntries(
         JSON.parse(result.raw).map(
           ({
