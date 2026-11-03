@@ -10353,6 +10353,95 @@ describe.concurrent("component service refusals", () => {
     timeout,
   );
 
+  // The style services come from the installed svelte-eslint-parser's `lib/parser/style-context.js`, here a stand-in
+  // that returns what it is given and places the style code as upstream's `fixPostCSSNodeLocation` does. Without that
+  // module, ESLint runs the rule. The element fields and the location are what svelte-eslint-parser 1.10.0 has for
+  // the same component.
+  test.each([true, false])(
+    "a rule that reads a component's style context runs in the host with svelte-eslint-parser's module (installed: %p)",
+    async hasStyles => {
+      const files: Record<string, string> = {
+        ...fixture("Program"),
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const styles = { create(context) {
+            const services = context.sourceCode.parserServices;
+            return {
+              Program() {
+                const style = services.getStyleContext();
+                const same = services.getStyleContext() === style;
+                context.report({ loc: services.styleNodeLoc(style.sourceAst), message: JSON.stringify({ ...style, same }) });
+              },
+              Line() {
+                services.getStyleContext();
+                context.report({ line: 1, message: "in eslint" });
+              },
+            };
+          } };
+          export default [
+            { files: ["**/*.svelte"], languageOptions: { parser } },
+            { files: ["**/*.svelte"], plugins: { local: { rules: { styles } } }, rules: { "local/styles": "error" } },
+          ];`,
+        "a.svelte": '<p>x</p>\n<style lang="css">a { color: red }\n  b { font-size: 3px }\n</style>\n',
+      };
+      if (hasStyles) {
+        files["node_modules/svelte-eslint-parser/lib/parser/style-context.js"] = `
+          let parsed = 0;
+          const pick = it => ({ range: it.range, loc: it.loc });
+          exports.parseStyleContext = (styleElement, ctx) => {
+            const { startTag, endTag, loc } = styleElement;
+            return {
+              status: "success",
+              parsed: ++parsed,
+              file: ctx.parserOptions.filePath.split(/[\\\\/]/).at(-1),
+              code: ctx.code.slice(startTag.range[1], endTag.range[0]),
+              element: {
+                style: pick(styleElement),
+                startTag: pick(startTag),
+                endTag: pick(endTag),
+                attributes: startTag.attributes.map(it => [it.type, it.key.name, it.value.map(v => [v.type, v.value])]),
+              },
+              sourceAst: { source: { start: { line: loc.start.line, column: 1 + startTag.loc.end.column } } },
+            };
+          };
+          exports.styleNodeLoc = node => ({ start: { line: node.source.start.line, column: node.source.start.column - 1 } });`;
+      }
+      const result = await lint(files, ["-f", "json", "--timing", "a.svelte"]);
+      if (!hasStyles) {
+        expect(summary(result.raw)).toBe("a.svelte: 1:1 local/styles in eslint");
+        expect(result.stderr).toContain("the eslint package linted 1 files");
+        expect(result.exitCode).toBe(1);
+        return;
+      }
+      const [{ messages }] = JSON.parse(result.raw);
+      const placed = (range: number[], start: number[], end: number[]) => ({
+        range,
+        loc: { start: { line: start[0], column: start[1] }, end: { line: end[0], column: end[1] } },
+      });
+      expect(messages.map(({ line, column, message }) => ({ line, column, ...JSON.parse(message) }))).toEqual([
+        {
+          line: 2,
+          column: 19,
+          status: "success",
+          parsed: 1,
+          file: "a.svelte",
+          code: "a { color: red }\n  b { font-size: 3px }\n",
+          element: {
+            style: placed([9, 75], [2, 0], [4, 8]),
+            startTag: placed([9, 27], [2, 0], [2, 18]),
+            endTag: placed([67, 75], [4, 0], [4, 8]),
+            attributes: [["SvelteAttribute", "lang", [["SvelteLiteral", "css"]]]],
+          },
+          sourceAst: { source: { start: { line: 2, column: 19 } } },
+          same: true,
+        },
+      ]);
+      expect(result.stderr).not.toContain("the eslint package linted");
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
   // A processor from a plugin other than eslint-plugin-svelte has ESLint lint the component with all its rules, so
   // `local/seen` gets the services it asks for, and the processor gets both rules' reports.
   test(

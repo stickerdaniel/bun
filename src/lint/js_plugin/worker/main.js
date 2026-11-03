@@ -364,6 +364,7 @@ const SourceCode = native.sourceCode(native.TokenStore, [
   program,
   scopeManager,
   () => fileSettings.languageOptions.parserOptions,
+  styleServicesForSvelte,
   oxlintScopeManager,
 ]);
 let sourceCode = new SourceCode();

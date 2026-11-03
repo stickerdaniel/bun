@@ -349,7 +349,8 @@ JSC_DEFINE_CUSTOM_GETTER(jsLintSourceCodeVisitorKeys, (JSGlobalObject*, EncodedJ
 
 // A service of svelte-eslint-parser or of typescript-eslint that a component has where ESLint lints it, and not here: a rule that
 // reads it throws an error that starts as typescript-eslint's does without types, which tells Rust to have ESLint run the rule
-// (`ASKS_FOR_TYPES` in host.rs).
+// (`asks_for_parser_services` in host.rs). The program in src/lint/js_plugin/worker throws the same for a style service that it
+// cannot load.
 JSC_DEFINE_CUSTOM_GETTER(jsLintSourceCodeMissingService, (JSGlobalObject * globalObject, EncodedJSValue, PropertyName name))
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -357,10 +358,14 @@ JSC_DEFINE_CUSTOM_GETTER(jsLintSourceCodeMissingService, (JSGlobalObject * globa
     return throwVMError(globalObject, scope, createError(globalObject, message));
 }
 
-// svelte-eslint-parser's services for a component: `isSvelte`, and those that rules here do without.
+// svelte-eslint-parser's services for a component: `isSvelte`, the style services if the program has them, and those that rules
+// here do without.
 static JSObject* svelteParserServices(JSGlobalObject* globalObject, LintHost* host)
 {
     VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSValue styles = callHook(globalObject, host->sourceCode.styleServicesOfSvelte);
+    RETURN_IF_EXCEPTION(scope, nullptr);
     JSObject* services = constructEmptyObject(globalObject);
     CustomGetterSetter* missing = CustomGetterSetter::create(vm, jsLintSourceCodeMissingService, nullptr);
     auto putMissing = [&](ASCIILiteral name) {
@@ -372,8 +377,18 @@ static JSObject* svelteParserServices(JSGlobalObject* globalObject, LintHost* ho
     }
     services->putDirect(vm, Identifier::fromString(vm, "isSvelte"_s), jsBoolean(true));
     services->putDirect(vm, Identifier::fromString(vm, "isSvelteScript"_s), jsBoolean(false));
-    for (auto name : { "getSvelteHtmlAst"_s, "getStyleContext"_s, "getStyleSelectorAST"_s, "styleNodeLoc"_s, "styleNodeRange"_s, "styleSelectorNodeLoc"_s, "svelteParseContext"_s })
-        putMissing(name);
+    putMissing("getSvelteHtmlAst"_s);
+    for (auto name : { "getStyleContext"_s, "getStyleSelectorAST"_s, "styleNodeLoc"_s, "styleNodeRange"_s, "styleSelectorNodeLoc"_s }) {
+        if (!styles.isObject()) {
+            putMissing(name);
+            continue;
+        }
+        Identifier identifier = Identifier::fromString(vm, name);
+        JSValue service = asObject(styles)->get(globalObject, identifier);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        services->putDirect(vm, identifier, service);
+    }
+    putMissing("svelteParseContext"_s);
     return services;
 }
 
@@ -391,9 +406,10 @@ JSC_DEFINE_CUSTOM_GETTER(jsLintSourceCodeParserServices, (JSGlobalObject*, Encod
     if (JSObject* services = state.parserServices.get())
         return JSValue::encode(services);
     JSObject* services;
-    if (host->isSvelte())
+    if (host->isSvelte()) {
         services = svelteParserServices(globalObject, host);
-    else if (host->isOxlint()) {
+        RETURN_IF_EXCEPTION(scope, {});
+    } else if (host->isOxlint()) {
         services = constructEmptyObject(globalObject);
         objectConstructorFreeze(globalObject, services);
         RETURN_IF_EXCEPTION(scope, {});
@@ -1412,8 +1428,8 @@ const Member members[] = {
 
 } // namespace
 
-// `sourceCode(TokenStore, hooks)` returns the class. `hooks` is `[program, scopeManager, parserOptions, scopeManagerOfOxlint]`, three
-// functions and an object.
+// `sourceCode(TokenStore, hooks)` returns the class. `hooks` is `[program, scopeManager, parserOptions, styleServicesOfSvelte,
+// scopeManagerOfOxlint]`, four functions and an object.
 JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(jsLintSourceCode, __attribute__((minsize)), (JSGlobalObject * globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -1425,7 +1441,7 @@ JSC_DEFINE_HOST_FUNCTION_WITH_ATTRIBUTES(jsLintSourceCode, __attribute__((minsiz
     if (!tokenStore || !hooks)
         return throwVMTypeError(globalObject, scope, "Expected a class and hooks"_s);
     unsigned at = 0;
-    for (auto* hook : { &state.program, &state.scopeManager, &state.parserOptions }) {
+    for (auto* hook : { &state.program, &state.scopeManager, &state.parserOptions, &state.styleServicesOfSvelte }) {
         JSValue function = hooks->getIndex(globalObject, at++);
         RETURN_IF_EXCEPTION(scope, {});
         if (!function.isCallable())
