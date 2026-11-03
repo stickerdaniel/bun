@@ -10355,14 +10355,21 @@ describe.concurrent("component service refusals", () => {
 
   // The style services come from the installed svelte-eslint-parser's `lib/parser/style-context.js`, here a stand-in
   // that returns what it reads of what it is given and places the style code as upstream's `fixPostCSSNodeLocation`
-  // does. The element fields and the location are what svelte-eslint-parser 1.10.0 has for `a.svelte`. ESLint runs the
-  // rule where the module is missing, its helper throws, or the parser doesn't say that it is the installed version.
-  // Each component is a parser of its own, the installed one (`null`) or one that names a version, which shares the
-  // installed package. Heavy files are linted largest first, on one realm.
+  // does. It picks the language as upstream does, and its `parseSelector` throws what upstream's does for `a::[x]`. The
+  // element fields, the location, the languages and the error are what svelte-eslint-parser 1.10.0 has for the same
+  // components. ESLint runs the rule where the module is missing, its helper throws and the rule doesn't catch that, or
+  // the parser doesn't say that it is the installed version. Each component is a parser of its own, the installed one
+  // (`null`) or one that names a version, which shares the installed package. Heavy files are linted largest first, on
+  // one realm.
   const standIn = `
     let parsed = 0;
     exports.parseStyleContext = (styleElement, ctx) => {
       const { startTag, endTag, loc } = styleElement;
+      let sourceLang = "css";
+      for (const it of startTag.attributes)
+        if (it.type === "SvelteAttribute" && it.key.name === "lang" && it.value.length > 0 && it.value[0].type === "SvelteLiteral")
+          sourceLang = it.value[0].value;
+      if (sourceLang !== "css") return { status: "unknown-lang", sourceLang };
       return {
         status: "success",
         parsed: ++parsed,
@@ -10372,6 +10379,9 @@ describe.concurrent("component service refusals", () => {
         attributes: startTag.attributes.map(it => [it.type, it.key.name, it.value.map(v => [v.type, v.value])]),
         sourceAst: { source: { start: { line: loc.start.line, column: 1 + startTag.loc.end.column } } },
       };
+    };
+    exports.parseSelector = () => {
+      throw new Error("Expected a pseudo-class or pseudo-element.");
     };
     exports.styleNodeLoc = node => ({ start: { line: node.source.start.line, column: node.source.start.column - 1 } });`;
   const throwing = `exports.parseStyleContext = () => { throw new Error("service exploded"); };`;
@@ -10416,15 +10426,33 @@ describe.concurrent("component service refusals", () => {
       { retains: true },
       { "a.svelte": [], "b.svelte": [styleOfA] },
     ],
+    [
+      "installed, the helper's error caught",
+      standIn,
+      { "a.svelte": null },
+      { catches: true, text: "<style>a::[x]{color:red}</style>\n" },
+      { "a.svelte": [{ line: 1, column: 1, caught: "Expected a pseudo-class or pseudo-element." }] },
+    ],
+    ...[
+      ['<style lang="c&#115;s">a{}</style>\n', "c&#115;s"],
+      ["<p>\u{1F600}</p><style lang='c&#x73;s'>a{}</style>\n", "c&#x73;s"],
+      ["<p>\u{1F600}</p><style lang=c&#115;s>a{}</style>\n", "c&#115;s"],
+    ].map(([text, sourceLang]) => [
+      `installed, lang ${text.split("lang=")[1].split(">")[0]}`,
+      standIn,
+      { "a.svelte": null },
+      { text },
+      { "a.svelte": [{ line: 1, column: 1, status: "unknown-lang", sourceLang, same: true }] },
+    ]),
   ] as [
     string,
     string | undefined,
     Record<string, string | null | undefined>,
-    { inCreate?: boolean; retains?: boolean },
+    { inCreate?: boolean; retains?: boolean; catches?: boolean; text?: string },
     object,
   ][])(
     "a rule that reads a component's style context runs in the host with svelte-eslint-parser's module (%s)",
-    async (_, module, parsers, { inCreate = false, retains = false }, expected) => {
+    async (_, module, parsers, { inCreate = false, retains = false, catches = false, text }, expected) => {
       const parserOf = (version: string | null | undefined) =>
         version === null
           ? "parser"
@@ -10440,6 +10468,14 @@ describe.concurrent("component service refusals", () => {
             if (${inCreate}) services.getStyleContext();
             return {
               Program() {
+                if (${catches}) {
+                  try {
+                    services.getStyleSelectorAST({ selector: "a::[x]" });
+                  } catch (error) {
+                    context.report({ loc: { line: 1, column: 0 }, message: JSON.stringify({ caught: error.message }) });
+                  }
+                  return;
+                }
                 let get = services.getStyleContext;
                 if (${retains}) {
                   if (kept === undefined) return void (kept = get);
@@ -10447,7 +10483,8 @@ describe.concurrent("component service refusals", () => {
                 }
                 const style = get();
                 const same = get() === style;
-                context.report({ loc: services.styleNodeLoc(style.sourceAst), message: JSON.stringify({ ...style, same }) });
+                const loc = style.sourceAst ? services.styleNodeLoc(style.sourceAst) : { line: 1, column: 0 };
+                context.report({ loc, message: JSON.stringify({ ...style, same }) });
               },
               Line() {
                 services.getStyleContext();
@@ -10462,7 +10499,7 @@ describe.concurrent("component service refusals", () => {
           ];`,
       };
       const texts: Record<string, string> = {
-        "a.svelte": '<p>x</p>\n<style lang="css">a { color: red }\n  b { font-size: 3px }\n</style>\n',
+        "a.svelte": text ?? '<p>x</p>\n<style lang="css">a { color: red }\n  b { font-size: 3px }\n</style>\n',
         "b.svelte": "<style>b { width: 1px }</style>\n",
       };
       // With two components, the first is the larger.
