@@ -549,3 +549,81 @@ function handleForSvelte() {
     return FAILED + messageOf(error);
   }
 }
+
+// ------------- svelte-eslint-parser's style services -------------
+//
+// A component's `getStyleContext`, `getStyleSelectorAST`, `styleNodeLoc`, `styleNodeRange` and `styleSelectorNodeLoc` come from
+// `lib/parser/style-context.js` of the svelte-eslint-parser that the file's parser resolves, which has been the same since 1.0.
+// They read the tree and the text that the rules see, which are svelte-eslint-parser's.
+
+// By the module of the parser, or the working directory for a parser that only the config file has: the path of the style context
+// module, or `null` if the package there is no 1.x release of svelte-eslint-parser with the parser's version.
+const styleContextPaths = new Map();
+// By path: the module, or `null` if it can't be loaded.
+const styleContextModules = new Map();
+
+function styleContextPath(parser) {
+  const from = parser?.module ?? nodePath.join(cwd, "__placeholder__.js");
+  let path = styleContextPaths.get(from);
+  if (path !== undefined) return path;
+  path = null;
+  try {
+    const manifest = createRequire(from).resolve("svelte-eslint-parser/package.json");
+    const { name, version } = require(manifest);
+    const said = parser?.values?.meta?.version ?? parser?.values?.version;
+    if (name === "svelte-eslint-parser" && /^1\.\d+\.\d+$/.test(version) && (said === undefined || said === version))
+      path = createRequire(manifest).resolve("./lib/parser/style-context.js");
+  } catch {}
+  styleContextPaths.set(from, path);
+  return path;
+}
+
+// The style services of the component that is being linted, as `parseAsSvelte` makes them, or `null`. The module is loaded when a
+// service is first called. If it can't be, the service throws as one that the component does not have here, and ESLint runs the
+// rule.
+function styleServicesForSvelte() {
+  const path = styleContextPath(fileSettings.parser);
+  if (path === null) return null;
+  const moduleFor = service => {
+    let module = styleContextModules.get(path);
+    if (module === undefined) {
+      const started = performance.now();
+      try {
+        module = require(path);
+      } catch {
+        module = null;
+      }
+      loadingTime += performance.now() - started;
+      styleContextModules.set(path, module);
+    }
+    if (module === null) {
+      throw new Error(
+        `You have used a rule which requires parserServices.${service} of svelte-eslint-parser, which a component does not have here.`,
+      );
+    }
+    return module;
+  };
+  // ESLint's `filePath` among the parser options is the file name that rules see.
+  const ctx = { code: text, parserOptions: { filePath: filename } };
+  let styleContext = null;
+  const selectorASTs = new Map();
+  return {
+    getStyleContext() {
+      if (styleContext === null) {
+        const styleElement = program().body.find(b => b.type === "SvelteStyleElement");
+        styleContext = moduleFor("getStyleContext").parseStyleContext(styleElement, ctx);
+      }
+      return styleContext;
+    },
+    getStyleSelectorAST(rule) {
+      const cached = selectorASTs.get(rule);
+      if (cached !== undefined) return cached;
+      const ast = moduleFor("getStyleSelectorAST").parseSelector(rule);
+      selectorASTs.set(rule, ast);
+      return ast;
+    },
+    styleNodeLoc: node => moduleFor("styleNodeLoc").styleNodeLoc(node),
+    styleNodeRange: node => moduleFor("styleNodeRange").styleNodeRange(node),
+    styleSelectorNodeLoc: node => moduleFor("styleSelectorNodeLoc").styleSelectorNodeLoc(node),
+  };
+}
