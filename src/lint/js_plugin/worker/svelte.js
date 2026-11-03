@@ -556,35 +556,67 @@ function handleForSvelte() {
 // `lib/parser/style-context.js` of the svelte-eslint-parser that the file's parser resolves, which has been the same since 1.0.
 // They read the tree and the text that the rules see, which are svelte-eslint-parser's.
 
-// By the module of the parser, or the working directory for a parser that only the config file has: the path of the style context
-// module, or `null` if the package there is no 1.x release of svelte-eslint-parser with the parser's version.
-const styleContextPaths = new Map();
+// By the module of the parser, or the working directory for a parser that only the config file has: `{ version, path }` of the
+// svelte-eslint-parser 1.x release there and its style context module, or `null` if there is none.
+const styleContextPackages = new Map();
 // By path: the module, or `null` if it can't be loaded.
 const styleContextModules = new Map();
 
+// The style context module of the package that `parser` resolves, if the parser says that it is that package's version.
 function styleContextPath(parser) {
   const from = parser?.module ?? nodePath.join(cwd, "__placeholder__.js");
-  let path = styleContextPaths.get(from);
-  if (path !== undefined) return path;
-  path = null;
-  try {
-    const manifest = createRequire(from).resolve("svelte-eslint-parser/package.json");
-    const { name, version } = require(manifest);
-    const said = parser?.values?.meta?.version ?? parser?.values?.version;
-    if (name === "svelte-eslint-parser" && /^1\.\d+\.\d+$/.test(version) && (said === undefined || said === version))
-      path = createRequire(manifest).resolve("./lib/parser/style-context.js");
-  } catch {}
-  styleContextPaths.set(from, path);
-  return path;
+  let found = styleContextPackages.get(from);
+  if (found === undefined) {
+    found = null;
+    try {
+      const manifest = createRequire(from).resolve("svelte-eslint-parser/package.json");
+      const { name, version } = require(manifest);
+      if (name === "svelte-eslint-parser" && /^1\.\d+\.\d+$/.test(version))
+        found = { version, path: createRequire(manifest).resolve("./lib/parser/style-context.js") };
+    } catch {}
+    styleContextPackages.set(from, found);
+  }
+  const said = parser?.values?.meta?.version ?? parser?.values?.version;
+  return found !== null && said === found.version ? found.path : null;
+}
+
+// What `parseStyleContext` reads of the component's `SvelteStyleElement`, as plain values: a host node reads the lines of the file
+// that is being linted, and a rule can keep a service and call it during a later file.
+function styleElementForSvelte() {
+  const element = program().body.find(it => it.type === "SvelteStyleElement");
+  if (element === undefined) return undefined;
+  const { startTag, endTag, loc } = element;
+  const attributes = startTag.attributes.map(it =>
+    it.type === "SvelteAttribute"
+      ? { type: it.type, key: { name: it.key.name }, value: it.value.map(v => ({ type: v.type, value: v.value })) }
+      : { type: it.type },
+  );
+  return {
+    type: element.type,
+    startTag: {
+      range: [startTag.range[0], startTag.range[1]],
+      loc: { end: { line: startTag.loc.end.line, column: startTag.loc.end.column } },
+      attributes,
+    },
+    endTag: endTag && { range: [endTag.range[0], endTag.range[1]] },
+    loc: { start: { line: loc.start.line, column: loc.start.column } },
+  };
+}
+
+// The error of a service that the component does not have here, which has ESLint run the rule.
+function missingStyleService(service) {
+  return new Error(
+    `You have used a rule which requires parserServices.${service} of svelte-eslint-parser, which a component does not have here.`,
+  );
 }
 
 // The style services of the component that is being linted, as `parseAsSvelte` makes them, or `null`. The module is loaded when a
-// service is first called. If it can't be, the service throws as one that the component does not have here, and ESLint runs the
-// rule.
+// service is first called. If it can't be, or what the service calls of it throws, the service throws as one that the component
+// does not have here.
 function styleServicesForSvelte() {
   const path = styleContextPath(fileSettings.parser);
   if (path === null) return null;
-  const moduleFor = service => {
+  const delegate = (service, call) => {
     let module = styleContextModules.get(path);
     if (module === undefined) {
       const started = performance.now();
@@ -596,34 +628,33 @@ function styleServicesForSvelte() {
       loadingTime += performance.now() - started;
       styleContextModules.set(path, module);
     }
-    if (module === null) {
-      throw new Error(
-        `You have used a rule which requires parserServices.${service} of svelte-eslint-parser, which a component does not have here.`,
-      );
+    if (module === null) throw missingStyleService(service);
+    try {
+      return call(module);
+    } catch {
+      throw missingStyleService(service);
     }
-    return module;
   };
+  const styleElement = styleElementForSvelte();
   // ESLint's `filePath` among the parser options is the file name that rules see.
   const ctx = { code: text, parserOptions: { filePath: filename } };
   let styleContext = null;
   const selectorASTs = new Map();
   return {
     getStyleContext() {
-      if (styleContext === null) {
-        const styleElement = program().body.find(b => b.type === "SvelteStyleElement");
-        styleContext = moduleFor("getStyleContext").parseStyleContext(styleElement, ctx);
-      }
+      if (styleContext === null)
+        styleContext = delegate("getStyleContext", it => it.parseStyleContext(styleElement, ctx));
       return styleContext;
     },
     getStyleSelectorAST(rule) {
       const cached = selectorASTs.get(rule);
       if (cached !== undefined) return cached;
-      const ast = moduleFor("getStyleSelectorAST").parseSelector(rule);
+      const ast = delegate("getStyleSelectorAST", it => it.parseSelector(rule));
       selectorASTs.set(rule, ast);
       return ast;
     },
-    styleNodeLoc: node => moduleFor("styleNodeLoc").styleNodeLoc(node),
-    styleNodeRange: node => moduleFor("styleNodeRange").styleNodeRange(node),
-    styleSelectorNodeLoc: node => moduleFor("styleSelectorNodeLoc").styleSelectorNodeLoc(node),
+    styleNodeLoc: node => delegate("styleNodeLoc", it => it.styleNodeLoc(node)),
+    styleNodeRange: node => delegate("styleNodeRange", it => it.styleNodeRange(node)),
+    styleSelectorNodeLoc: node => delegate("styleSelectorNodeLoc", it => it.styleSelectorNodeLoc(node)),
   };
 }

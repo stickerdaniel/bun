@@ -10354,22 +10354,99 @@ describe.concurrent("component service refusals", () => {
   );
 
   // The style services come from the installed svelte-eslint-parser's `lib/parser/style-context.js`, here a stand-in
-  // that returns what it is given and places the style code as upstream's `fixPostCSSNodeLocation` does. Without that
-  // module, ESLint runs the rule. The element fields and the location are what svelte-eslint-parser 1.10.0 has for
-  // the same component.
-  test.each([true, false])(
-    "a rule that reads a component's style context runs in the host with svelte-eslint-parser's module (installed: %p)",
-    async hasStyles => {
+  // that returns what it reads of what it is given and places the style code as upstream's `fixPostCSSNodeLocation`
+  // does. The element fields and the location are what svelte-eslint-parser 1.10.0 has for `a.svelte`. ESLint runs the
+  // rule where the module is missing, its helper throws, or the parser doesn't say that it is the installed version.
+  // Each component is a parser of its own, the installed one (`null`) or one that names a version, which shares the
+  // installed package. Heavy files are linted largest first, on one realm.
+  const standIn = `
+    let parsed = 0;
+    exports.parseStyleContext = (styleElement, ctx) => {
+      const { startTag, endTag, loc } = styleElement;
+      return {
+        status: "success",
+        parsed: ++parsed,
+        file: ctx.parserOptions.filePath.split(/[\\\\/]/).at(-1),
+        code: ctx.code.slice(startTag.range[1], endTag.range[0]),
+        element: [startTag.range[1], endTag.range[0], loc.start.line, startTag.loc.end.column],
+        attributes: startTag.attributes.map(it => [it.type, it.key.name, it.value.map(v => [v.type, v.value])]),
+        sourceAst: { source: { start: { line: loc.start.line, column: 1 + startTag.loc.end.column } } },
+      };
+    };
+    exports.styleNodeLoc = node => ({ start: { line: node.source.start.line, column: node.source.start.column - 1 } });`;
+  const throwing = `exports.parseStyleContext = () => { throw new Error("service exploded"); };`;
+  const styleOfA = {
+    line: 2,
+    column: 19,
+    status: "success",
+    parsed: 1,
+    file: "a.svelte",
+    code: "a { color: red }\n  b { font-size: 3px }\n",
+    element: [27, 67, 2, 18],
+    attributes: [["SvelteAttribute", "lang", [["SvelteLiteral", "css"]]]],
+    sourceAst: { source: { start: { line: 2, column: 19 } } },
+    same: true,
+  };
+  test.each([
+    ["installed", standIn, { "a.svelte": null }, {}, { "a.svelte": [styleOfA] }],
+    ["missing", undefined, { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
+    ["throwing in create", throwing, { "a.svelte": null }, { inCreate: true }, { "a.svelte": ["eslint"] }],
+    ["throwing in a listener", throwing, { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
+    ["without the helper", "", { "a.svelte": null }, {}, { "a.svelte": ["eslint"] }],
+    ["installed, other version", standIn, { "a.svelte": "0.0.1" }, {}, { "a.svelte": ["eslint"] }],
+    ["installed, no version", standIn, { "a.svelte": undefined }, {}, { "a.svelte": ["eslint"] }],
+    [
+      "installed, right version first",
+      standIn,
+      { "a.svelte": "1.9.0", "b.svelte": "0.0.1" },
+      {},
+      { "a.svelte": [styleOfA], "b.svelte": ["eslint"] },
+    ],
+    [
+      "installed, other version first",
+      standIn,
+      { "b.svelte": "0.0.1", "a.svelte": "1.9.0" },
+      {},
+      { "a.svelte": [styleOfA], "b.svelte": ["eslint"] },
+    ],
+    [
+      "installed, kept from the first component",
+      standIn,
+      { "a.svelte": null, "b.svelte": null },
+      { retains: true },
+      { "a.svelte": [], "b.svelte": [styleOfA] },
+    ],
+  ] as [
+    string,
+    string | undefined,
+    Record<string, string | null | undefined>,
+    { inCreate?: boolean; retains?: boolean },
+    object,
+  ][])(
+    "a rule that reads a component's style context runs in the host with svelte-eslint-parser's module (%s)",
+    async (_, module, parsers, { inCreate = false, retains = false }, expected) => {
+      const parserOf = (version: string | null | undefined) =>
+        version === null
+          ? "parser"
+          : `{ meta: { name: "svelte-eslint-parser"${version === undefined ? "" : `, version: "${version}"`} }, parseForESLint: parser.parseForESLint }`;
+      const names = Object.keys(parsers);
       const files: Record<string, string> = {
         ...fixture("Program"),
         "eslint.config.mjs": `
           import parser from "svelte-eslint-parser";
+          let kept;
           const styles = { create(context) {
             const services = context.sourceCode.parserServices;
+            if (${inCreate}) services.getStyleContext();
             return {
               Program() {
-                const style = services.getStyleContext();
-                const same = services.getStyleContext() === style;
+                let get = services.getStyleContext;
+                if (${retains}) {
+                  if (kept === undefined) return void (kept = get);
+                  get = kept;
+                }
+                const style = get();
+                const same = get() === style;
                 context.report({ loc: services.styleNodeLoc(style.sourceAst), message: JSON.stringify({ ...style, same }) });
               },
               Line() {
@@ -10378,65 +10455,43 @@ describe.concurrent("component service refusals", () => {
               },
             };
           } };
+          // One object per component, since the fake \`eslint\` merges none.
+          const of = parser => ({ languageOptions: { parser }, plugins: { local: { rules: { styles } } }, rules: { "local/styles": "error" } });
           export default [
-            { files: ["**/*.svelte"], languageOptions: { parser } },
-            { files: ["**/*.svelte"], plugins: { local: { rules: { styles } } }, rules: { "local/styles": "error" } },
+            ${names.map(name => `{ files: [${JSON.stringify(name)}], ...of(${parserOf(parsers[name])}) },`).join("\n")}
           ];`,
-        "a.svelte": '<p>x</p>\n<style lang="css">a { color: red }\n  b { font-size: 3px }\n</style>\n',
       };
-      if (hasStyles) {
-        files["node_modules/svelte-eslint-parser/lib/parser/style-context.js"] = `
-          let parsed = 0;
-          const pick = it => ({ range: it.range, loc: it.loc });
-          exports.parseStyleContext = (styleElement, ctx) => {
-            const { startTag, endTag, loc } = styleElement;
-            return {
-              status: "success",
-              parsed: ++parsed,
-              file: ctx.parserOptions.filePath.split(/[\\\\/]/).at(-1),
-              code: ctx.code.slice(startTag.range[1], endTag.range[0]),
-              element: {
-                style: pick(styleElement),
-                startTag: pick(startTag),
-                endTag: pick(endTag),
-                attributes: startTag.attributes.map(it => [it.type, it.key.name, it.value.map(v => [v.type, v.value])]),
-              },
-              sourceAst: { source: { start: { line: loc.start.line, column: 1 + startTag.loc.end.column } } },
-            };
-          };
-          exports.styleNodeLoc = node => ({ start: { line: node.source.start.line, column: node.source.start.column - 1 } });`;
-      }
-      const result = await lint(files, ["-f", "json", "--timing", "a.svelte"]);
-      if (!hasStyles) {
-        expect(summary(result.raw)).toBe("a.svelte: 1:1 local/styles in eslint");
-        expect(result.stderr).toContain("the eslint package linted 1 files");
-        expect(result.exitCode).toBe(1);
-        return;
-      }
-      const [{ messages }] = JSON.parse(result.raw);
-      const placed = (range: number[], start: number[], end: number[]) => ({
-        range,
-        loc: { start: { line: start[0], column: start[1] }, end: { line: end[0], column: end[1] } },
+      const texts: Record<string, string> = {
+        "a.svelte": '<p>x</p>\n<style lang="css">a { color: red }\n  b { font-size: 3px }\n</style>\n',
+        "b.svelte": "<style>b { width: 1px }</style>\n",
+      };
+      // With two components, the first is the larger.
+      names.forEach((name, i) => {
+        files[name] =
+          names.length === 1 ? texts[name] : `${texts[name]}<!--${Buffer.alloc(400_000 - 100_000 * i, "x")}-->\n`;
       });
-      expect(messages.map(({ line, column, message }) => ({ line, column, ...JSON.parse(message) }))).toEqual([
-        {
-          line: 2,
-          column: 19,
-          status: "success",
-          parsed: 1,
-          file: "a.svelte",
-          code: "a { color: red }\n  b { font-size: 3px }\n",
-          element: {
-            style: placed([9, 75], [2, 0], [4, 8]),
-            startTag: placed([9, 27], [2, 0], [2, 18]),
-            endTag: placed([67, 75], [4, 0], [4, 8]),
-            attributes: [["SvelteAttribute", "lang", [["SvelteLiteral", "css"]]]],
-          },
-          sourceAst: { source: { start: { line: 2, column: 19 } } },
-          same: true,
-        },
-      ]);
-      expect(result.stderr).not.toContain("the eslint package linted");
+      if (module !== undefined) files["node_modules/svelte-eslint-parser/lib/parser/style-context.js"] = module;
+      const result = await lint(files, ["-f", "json", "--timing", "--threads", "1", ...names]);
+      const reports = Object.fromEntries(
+        JSON.parse(result.raw).map(
+          ({
+            filePath,
+            messages,
+          }: {
+            filePath: string;
+            messages: { line: number; column: number; message: string }[];
+          }) => [
+            filePath.replaceAll("\\", "/").split("/").at(-1),
+            messages.map(({ line, column, message }) =>
+              message === "in eslint" ? "eslint" : { line, column, ...JSON.parse(message) },
+            ),
+          ],
+        ),
+      );
+      expect(reports).toEqual(expected);
+      const linted = Object.values(reports).filter(it => it[0] === "eslint").length;
+      if (linted === 0) expect(result.stderr).not.toContain("the eslint package linted");
+      else expect(result.stderr).toContain(`the eslint package linted ${linted} files`);
       expect(result.exitCode).toBe(1);
     },
     timeout,
