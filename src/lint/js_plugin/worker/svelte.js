@@ -582,11 +582,15 @@ function styleContextPath(parser) {
 
 // What `parseStyleContext` reads of the component's `SvelteStyleElement`, as plain values: a host node reads the lines of the file
 // that is being linted, and a rule can keep a service and call it during a later file. A literal's value is its text as written,
-// as svelte-eslint-parser has it in a start tag of a style sheet: the host's is decoded.
+// as svelte-eslint-parser has it in a start tag of a style sheet: the host's is decoded. The lines are svelte-eslint-parser's,
+// which only CR and LF end: the host's also end at U+2028 and U+2029.
 function styleElementForSvelte() {
   const element = program().body.find(it => it.type === "SvelteStyleElement");
   if (element === undefined) return undefined;
-  const { startTag, endTag, loc } = element;
+  const { startTag, endTag } = element;
+  const lines = linesAndColumns(text);
+  const start = lines.getLocFromIndex(startTag.range[0]);
+  const startTagEnd = lines.getLocFromIndex(startTag.range[1]);
   const valueOf = it => (it.type === "SvelteLiteral" ? text.slice(it.range[0], it.range[1]) : undefined);
   const attributes = startTag.attributes.map(it =>
     it.type === "SvelteAttribute"
@@ -597,11 +601,11 @@ function styleElementForSvelte() {
     type: element.type,
     startTag: {
       range: [startTag.range[0], startTag.range[1]],
-      loc: { end: { line: startTag.loc.end.line, column: startTag.loc.end.column } },
+      loc: { end: startTagEnd },
       attributes,
     },
     endTag: endTag && { range: [endTag.range[0], endTag.range[1]] },
-    loc: { start: { line: loc.start.line, column: loc.start.column } },
+    loc: { start },
   };
 }
 

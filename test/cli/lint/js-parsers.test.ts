@@ -10462,15 +10462,31 @@ describe.concurrent("component service refusals", () => {
       { text },
       { "a.svelte": [{ line: 1, column: 1, status: "unknown-lang", sourceLang, same: true }] },
     ]),
+    // Where the first CSS rule is, as the old binary reports it with ESLint and svelte-eslint-parser 1.10.0: only CR and
+    // LF end that parser's lines.
+    ...[
+      ["LF", "<p>\n</p><style>a{color:red}</style>\n", 2, 12],
+      ["CR", "<p>\r</p><style>a{color:red}</style>\n", 2, 12],
+      ["CRLF", "<p>\r\n</p><style>a{color:red}</style>\n", 2, 12],
+      ["a byte order mark and an emoji", "﻿<p>\u{1F600}</p>\n<style>a{color:red}</style>\n", 2, 8],
+      ["U+2028", "<p> </p><style>a{color:red}</style>\n", 1, 16],
+      ["U+2029", "<p> </p><style>a{color:red}</style>\n", 1, 16],
+    ].map(([name, text, line, column]) => [
+      `installed, after ${name}`,
+      standIn,
+      { "a.svelte": null },
+      { text, locates: true },
+      { "a.svelte": [{ line, column, located: true }] },
+    ]),
   ] as [
     string,
     string | undefined,
     Record<string, string | null | undefined>,
-    { retains?: boolean; selects?: "catch" | "create" | "Program"; text?: string },
+    { retains?: boolean; selects?: "catch" | "create" | "Program"; text?: string; locates?: boolean },
     Record<string, unknown>,
   ][])(
     "a rule that reads a component's style context runs in the host with svelte-eslint-parser's module (%s)",
-    async (_, module, parsers, { retains = false, selects, text }, expected) => {
+    async (_, module, parsers, { retains = false, selects, text, locates = false }, expected) => {
       const parserOf = (version: string | null | undefined) =>
         version === null
           ? "parser"
@@ -10488,6 +10504,10 @@ describe.concurrent("component service refusals", () => {
             return {
               Program() {
                 if (${JSON.stringify(selects)} === "Program") select();
+                if (${locates}) {
+                  const loc = services.styleNodeLoc(services.getStyleContext().sourceAst);
+                  return void context.report({ loc, message: JSON.stringify({ located: true }) });
+                }
                 if (${JSON.stringify(selects)} === "catch") {
                   try {
                     select();
