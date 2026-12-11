@@ -100,7 +100,7 @@ impl CommentDirective {
     fn report_rule<'a>(
         &self,
         name: &Named<'a>,
-        message: Message,
+        message: &'static Message,
         kind: &'a [u8],
         cx: &mut Cx<'a, Self>,
     ) {

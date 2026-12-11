@@ -28,7 +28,7 @@ pub struct Ignoring<'a> {
 enum Read {
     Ok(Arc<IgnoreWarnings>),
     /// It's reported, and nothing is ignored.
-    Refused(Message),
+    Refused(&'static Message),
     /// `new RegExp` throws this message.
     Throws(Vec<u8>),
 }

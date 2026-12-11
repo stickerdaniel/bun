@@ -3560,8 +3560,9 @@ impl Graph<'_> {
             };
             references.map(name).collect()
         };
-        let is_only_checked =
-            !self.request.build && !self.request.plan_options.rejects_broken_configurations;
+        // As for `noEmit` in `overriding_options`: only a caller that rejects every broken configuration wants output paths.
+        let is_only_checked = !self.request.build
+            && self.request.plan_options.rejects_broken_configurations != Rejects::Everything;
         let load = |config: &[u8]| -> Option<config::Project> {
             let over = |_: bool| {
                 let mut options = self.overrides.clone();

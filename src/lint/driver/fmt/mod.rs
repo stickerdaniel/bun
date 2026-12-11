@@ -895,6 +895,7 @@ fn format(
             verifies,
             atoms,
             memory,
+            linted: None,
         };
         if let Some(out) = format_unsettled(&how, &text, scratch) {
             return Ok((out, None));
