@@ -28,6 +28,7 @@ use bun_lint_driver::js_plugin::{
     Demand, Engine, HEAVY, Lanes, Serve, Vm, Work, can_be_answered_ahead, drop_spare_lists,
     has_long_answer, is_last_call, is_same_for_all_files, program, rules_in_message,
 };
+use bun_lint_lanes::{Left, Seat, TYPED_LANE};
 use bun_options_types::schema::api::TransformOptions;
 use bun_threading::{Condition, Guarded};
 use std::collections::VecDeque;
@@ -442,7 +443,8 @@ impl Start {
         let is_enough = |&vms: &usize| !demand.is_worth_another(vms, 0);
         let vms = (1..most).find(is_enough).unwrap_or(most);
         let untyped = if size > 0 { vms * NOT_LOADED_YET } else { 0 };
-        let lanes = lanes_for(self.memory(), untyped, TYPED_LANE, typed, most);
+        let admitted = bun_lint_lanes::lanes_for(self.memory(), untyped, TYPED_LANE, typed, most);
+        let lanes = Lanes { admitted };
         *self.lanes.lock() = lanes;
         self.most.store(most, Ordering::Relaxed);
         // With few VMs, cores are left for JSC's compiler threads. The first VM is one of the lanes, so without typed files
@@ -453,21 +455,6 @@ impl Start {
         self.is_for_few.store(is_for_few, Ordering::Relaxed);
         let is_short = size / (vms.max(1) as u64) < 1 << 20;
         self.is_short.store(is_short, Ordering::Relaxed);
-    }
-}
-
-/// The memory a lane is assumed to take: each keeps the typed programs of all the components it lints, which take
-/// gigabytes in a large project.
-const TYPED_LANE: usize = 12_000_000_000;
-
-/// How many lanes lint `typed` files: as many as fit, `lane` bytes each, into `budget` alongside the `untyped` bytes
-/// the other VMs are assumed to take, at most `threads`, and at most one per 16 files. The first VM is one of them, and
-/// lints them if not even one fits.
-fn lanes_for(budget: usize, untyped: usize, lane: usize, typed: usize, threads: usize) -> Lanes {
-    let fit = budget.saturating_sub(untyped) / lane.max(1);
-    let most = threads.min(typed.div_ceil(16)).max(1);
-    Lanes {
-        admitted: fit.clamp(1, most),
     }
 }
 
@@ -833,38 +820,28 @@ impl CrewState {
     /// How many VMs are busy with heavy or typed files. They don't count towards how many VMs the other files are
     /// worth.
     fn heavy_vms(&self) -> usize {
-        if self.shared.is_none() {
-            return 0;
-        }
-        let all = self.all.iter().enumerate();
-        all.filter(|&(at, it)| self.is_reserved(at, it)).count()
+        bun_lint_lanes::reserved(self.seats(), self.left())
     }
 
-    /// True if the member `at` is kept for the heavy files, being the first, or for the typed files, being a lane. The first
-    /// can be both, and counts once.
-    fn is_reserved(&self, at: usize, member: &Member) -> bool {
-        let is_heavy = at == 0 && (!self.is_done_with_heavy || self.helpers_with_heavy > 0);
-        let is_typed = member.lane.is_some() && !self.is_done_with_typed;
-        !member.is_freed && (is_heavy || is_typed)
-    }
-
-    /// True if the first member is busy with heavy or typed files.
-    fn keeps_the_first(&self) -> bool {
-        self.shared.is_some() && !(self.is_done_with_heavy && self.is_done_with_typed)
-    }
-
-    /// True if the member `at`, which is done with a file, frees its VM because memory has grown `too_much`. Never the
-    /// first member, never the last one besides the members kept for heavy files, and one at a time. While typed files are
-    /// left, only the first is kept for them: the other lanes may go, and the first lints what they leave.
+    /// [`bun_lint_lanes::may_free`]
     fn may_free(&self, at: usize, too_much: bool) -> bool {
-        let kept = match self.is_done_with_typed {
-            true => self.heavy_vms(),
-            false => usize::from(self.keeps_the_first()),
-        };
-        at != 0
-            && too_much
-            && self.vms().count.saturating_sub(kept) > 1
-            && !self.all.iter().any(|it| it.is_freed && !it.is_gone)
+        bun_lint_lanes::may_free(self.seats(), self.left(), at, too_much)
+    }
+
+    fn seats(&self) -> impl Iterator<Item = Seat> + Clone {
+        self.all.iter().map(|it| Seat {
+            is_freed: it.is_freed,
+            is_gone: it.is_gone,
+            is_lane: it.lane.is_some(),
+        })
+    }
+
+    fn left(&self) -> Option<Left> {
+        self.shared.map(|_| Left {
+            has_heavy: !self.is_done_with_heavy || self.helpers_with_heavy > 0,
+            is_done_with_heavy: self.is_done_with_heavy,
+            is_done_with_typed: self.is_done_with_typed,
+        })
     }
 }
 
@@ -1472,95 +1449,5 @@ impl Engine for Engines {
 
     fn expect(&self, files: usize, size: u64, typed: usize, most: usize) {
         self.0.start.expect(&self.0.demand, files, size, typed, most);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CrewState, Lanes, Member, Shared, lanes_for};
-    use std::ptr::NonNull;
-
-    /// Members that are lanes or not, working on files of which the first member has none heavy left.
-    fn crew(lanes: &[bool], is_done_with_typed: bool) -> CrewState {
-        let member = |(at, &is_lane): (usize, &bool)| Member {
-            lane: is_lane.then_some(at),
-            ..Member::default()
-        };
-        CrewState {
-            all: lanes.iter().enumerate().map(member).collect(),
-            shared: Some(Shared {
-                work: NonNull::dangling(),
-                number: 1,
-            }),
-            is_done_with_heavy: true,
-            is_done_with_typed,
-            lanes: lanes.iter().filter(|it| **it).count(),
-            ..CrewState::default()
-        }
-    }
-
-    #[test]
-    fn frees_a_lane_but_never_the_first() {
-        let state = crew(&[true, true, true], false);
-        assert!(state.may_free(1, true));
-        assert!(state.may_free(2, true));
-        assert!(!state.may_free(0, true));
-        assert!(!state.may_free(1, false));
-    }
-
-    #[test]
-    fn keeps_the_first_and_one_more() {
-        let state = crew(&[true, true], false);
-        assert!(!state.may_free(1, true));
-    }
-
-    #[test]
-    fn frees_one_at_a_time() {
-        let mut state = crew(&[true, true, true, true], false);
-        state.all[3].is_freed = true;
-        assert!(!state.may_free(1, true));
-        state.all[3].is_gone = true;
-        assert!(state.may_free(1, true));
-    }
-
-    #[test]
-    fn counts_a_member_that_is_heavy_and_a_lane_once() {
-        let mut state = crew(&[true, true, false], false);
-        state.is_done_with_heavy = false;
-        assert_eq!(state.heavy_vms(), 2);
-        state.is_done_with_typed = true;
-        assert_eq!(state.heavy_vms(), 1);
-        state.is_done_with_heavy = true;
-        assert_eq!(state.heavy_vms(), 0);
-    }
-
-    #[test]
-    fn without_typed_files_keeps_the_members_with_heavy_files() {
-        let mut state = crew(&[true, false, false], true);
-        state.is_done_with_heavy = false;
-        assert!(state.may_free(1, true));
-        state.all.truncate(2);
-        assert!(!state.may_free(1, true));
-        state.is_done_with_heavy = true;
-        state.helpers_with_heavy = 1;
-        assert!(!state.may_free(1, true));
-        state.helpers_with_heavy = 0;
-        assert!(state.may_free(1, true));
-    }
-
-    #[test]
-    fn admits_lanes() {
-        let lanes = |admitted| Lanes { admitted };
-        const GB: usize = 1_000_000_000;
-        // 64 GB, of which 4 for the other VMs: 5 lanes of 12 GB fit.
-        assert_eq!(lanes_for(64 * GB, 4 * GB, 12 * GB, 546, 8), lanes(5));
-        assert_eq!(lanes_for(64 * GB, 4 * GB, 12 * GB, 546, 4), lanes(4));
-        // At most one per 16 files.
-        assert_eq!(lanes_for(64 * GB, 0, 12 * GB, 17, 8), lanes(2));
-        assert_eq!(lanes_for(64 * GB, 0, 12 * GB, 16, 8), lanes(1));
-        // Not even one fits, so the first VM lints them anyway.
-        assert_eq!(lanes_for(8 * GB, 4 * GB, 12 * GB, 546, 8), lanes(1));
-        // No typed files: only the first VM, as without lanes.
-        assert_eq!(lanes_for(64 * GB, 0, 12 * GB, 0, 8), lanes(1));
     }
 }
