@@ -3609,6 +3609,50 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
     timeout,
   );
 
+  // Enough modules for an engine with helper threads, which only take files that are linted in one pass. A Svelte module
+  // also has a residual that ESLint lints, so it gets no helpers and the result is the same.
+  test(
+    "a Svelte module's residual gets what svelte-eslint-parser provides when there are many modules",
+    async () => {
+      const files: Record<string, string> = {
+        ...svelteParser,
+        "node_modules/svelte-eslint-parser/index.js": `
+          module.exports = {
+            meta: { name: "svelte-eslint-parser", version: "1.9.0" },
+            parseForESLint: text => ({ ast: { lines: text.split("\\n") }, services: { svelteParseContext: { runes: true } } }),
+          };`,
+        "eslint.config.mjs": `
+          import parser from "svelte-eslint-parser";
+          const tell = {
+            create: ({ report, sourceCode }) => ({
+              Line({ lines }) {
+                for (const [i, line] of lines.entries()) {
+                  if (line.includes('"tell"')) report({ line: i + 1, message: JSON.stringify(sourceCode.parserServices.svelteParseContext) });
+                }
+              },
+            }),
+          };
+          export default [{
+            files: ["**/*.svelte.js"],
+            languageOptions: { parser },
+            plugins: { local: { rules: { tell } } },
+            rules: { "local/tell": "error", "no-undef": "error" },
+          }];`,
+        "a.svelte.js":
+          '// eslint-disable-next-line local/tell\nlet a = "tell";\nlet b = "tell" + $nope;\nexport const c = $state(a + b);\n',
+      };
+      for (let i = 0; i < 12; i++) files[`more${i}.svelte.js`] = `export const a = 1;\n/*${repeated("x", 150_000)}*/\n`;
+      const result = await lint(files, ["-f", "json", "--threads", "12"]);
+      expect(summary(result.raw).split("\n").filter(Boolean)).toEqual([
+        'a.svelte.js: 3:1 local/tell {"runes":true}',
+        "a.svelte.js: 3:18 no-undef '$nope' is not defined.",
+        'a.svelte.js: 2:1 local/tell {"runes":true} [suppressed: ]',
+      ]);
+      expect(result.exitCode).toBe(1);
+    },
+    timeout,
+  );
+
   test(
     "an eslint-plugin-svelte rule that reads types runs where types are available",
     async () => {
@@ -3854,6 +3898,108 @@ describe.concurrent("bun lint with svelte-eslint-parser", () => {
         expect(new Set(realms.flat()).size).toBeLessThanOrEqual([1, 2, 4, 1][i]);
       }
       expect(new Set(runs[0].realms.flat()).size).toBe(1);
+    },
+    timeout,
+  );
+
+  // With five or more engines sharing the work, the heavy files that don't fit one engine's share go to all of them. A
+  // typed component of 256 KB or more builds a program, so it stays with the first engine. So does a file that a
+  // processor reads for a config that asks for types, and the heavy files that fit. The small typed components go to
+  // the lanes.
+  test.skipIf(isDebug || isASAN)(
+    "large typed components stay with the first engine, and heavy files that don't fit it go to the others",
+    async () => {
+      const large = ["typed/large0.svelte", "typed/large1.svelte", "typed/large2.svelte"];
+      const small = Array.from({ length: 20 }, (_, i) => `typed/s${i}.svelte`);
+      const heavy = Array.from({ length: 20 }, (_, i) => `heavy/h${i}.js`);
+      const light = Array.from({ length: 60 }, (_, i) => `light/l${i}.js`);
+      const program = "program/a.md";
+      const files = typedComponents(
+        small,
+        0,
+        `{
+          files: ["heavy/*.js", "light/*.js", "program/*.md/*.js"],
+          plugins: {
+            own: {
+              rules: {
+                mark: {
+                  create: context => ({
+                    Program(node) {
+                      const [directory, name] = context.physicalFilename.split(/[\\\\/]/).slice(-2);
+                      writeFileSync("marks/" + directory + "-" + name, realm + "\\n", { flag: "a" });
+                      // On the first engine, \`a.md\` waits until another engine has linted a heavy file.
+                      const elsewhere = () =>
+                        readdirSync("marks").some(it => {
+                          const realms = it.startsWith("heavy-") ? readFileSync("marks/" + it, "utf8") : "";
+                          return realms !== "" && realms !== realm + "\\n";
+                        });
+                      const [until, pause] = [Date.now() + ${rendezvous}, new Int32Array(new SharedArrayBuffer(4))];
+                      while (name === "a.md" && !elsewhere() && Date.now() < until) Atomics.wait(pause, 0, 0, 5);
+                      context.report({ node, message: "Marked." });
+                    },
+                  }),
+                },
+              },
+            },
+          },
+          rules: { "own/mark": "error" },
+        },
+        {
+          files: ["program/*.md"],
+          plugins: { fenced },
+          processor: "fenced/fenced",
+          languageOptions: { parserOptions: { projectService: true } },
+        },`,
+      );
+      files["fenced.mjs"] = fenced(false);
+      // One number for each engine, which the plugins and the config share.
+      files["eslint.config.mjs"] = files["eslint.config.mjs"]
+        .replace("const realm = Math.random();", "const realm = (globalThis.engine ??= Math.random());")
+        .replace("import parser", 'import fenced from "./fenced.mjs";\nimport parser')
+        .replace("import { readdirSync, writeFileSync }", "import { readFileSync, readdirSync, writeFileSync }");
+      files["node_modules/eslint-plugin-svelte/index.js"] = files["node_modules/eslint-plugin-svelte/index.js"].replace(
+        "const realm = Math.random();",
+        "const realm = (globalThis.engine ??= Math.random());",
+      );
+      const component = '<script>\n  let a = "XXXX";\n</script>\n<p>{a}{b}</p>\n';
+      for (const name of large) files[name] = component + "<!--" + repeated("x", 300_000) + "-->\n";
+      for (const name of heavy) files[name] = `export const a = 1;\n/*${repeated("x", 300_000)}*/\n`;
+      for (const name of light) files[name] = `export const a = 1;\n/*${repeated("x", 250_000)}*/\n`;
+      files[program] = "# A\n\n```js\nexport const a = 1;\n```\n";
+      const names = [...large, ...small, ...heavy, ...light, program];
+      // The 15 MB of light files are worth six engines of 2 GiB. Half of the budget fits them and two lanes of 12 GB,
+      // and the 20 small typed components are worth two.
+      const result = await lint(
+        files,
+        ["-f", "json", "--threads", "8", "typed", "heavy", "light", "program"],
+        names.map(markOf),
+        { BUN_LINT_MEMORY: String(76e9) },
+      );
+      expect(result.exitCode).toBe(1);
+      const base = (name: string) => name.split("/").at(-1);
+      expect(summary(result.raw).split("\n").sort()).toEqual(
+        [
+          ...[...large, ...small].flatMap(name => [
+            `${base(name)}: 2:1 local/require-event-prefix Shrink. [fix 20,22 "X"]`,
+            `${base(name)}: 4:8 no-undef 'b' is not defined.`,
+          ]),
+          ...[...heavy, ...light].map(name => `${base(name)}: 1:1 own/mark Marked.`),
+          "a.md: 4:1 own/mark Marked.",
+        ].sort(),
+      );
+      const realms = realmsOf(result, names);
+      // Each file is linted once.
+      expect(realms.map(it => it.length)).toEqual(names.map(() => 1));
+      const realmOf = (name: string) => realms[names.indexOf(name)][0];
+      const first = realmOf(large[0]);
+      expect([...large, program].map(realmOf)).toEqual([...large, program].map(() => first));
+      // The first engine is a lane, and one more is admitted.
+      expect(new Set([first, ...small.map(realmOf)]).size).toBeLessThanOrEqual(2);
+      // 12 of the 20 heavy files fit a sixth of all the shared bytes, and the first engine keeps them. It waits in
+      // `a.md` until another engine has one of the others.
+      const elsewhere = heavy.filter(name => realmOf(name) !== first).length;
+      expect(elsewhere).toBeGreaterThan(0);
+      expect(elsewhere).toBeLessThanOrEqual(8);
     },
     timeout,
   );
